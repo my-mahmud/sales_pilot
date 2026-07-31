@@ -1,0 +1,113 @@
+name: Deploy to AWS
+
+# See docs/aws-deployment.md for the full setup this workflow assumes: a
+# custom VPC with a public "salespilot-web" EC2 instance (nginx + Next.js)
+# and a private "salespilot-backend" EC2 instance (API/worker/beat/Redis),
+# ECR repos, RDS, and S3. GitHub Actions only ever connects directly to the
+# public web instance — it reaches the private backend instance by hopping
+# through it over SSH, the same way a human operator would.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: vars
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr-login
+
+      - name: Build and push api image
+        env:
+          REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          docker build -f apps/api/Dockerfile -t "$REGISTRY/salespilot-api:$TAG" -t "$REGISTRY/salespilot-api:latest" apps/api
+          docker push "$REGISTRY/salespilot-api:$TAG"
+          docker push "$REGISTRY/salespilot-api:latest"
+
+      - name: Build and push web image
+        env:
+          REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        # NEXT_PUBLIC_API_URL is inlined into the browser bundle at build
+        # time (see apps/web/Dockerfile) — it must be passed here, setting
+        # it at container runtime later has no effect.
+        run: |
+          docker build -f apps/web/Dockerfile \
+            --build-arg NEXT_PUBLIC_API_URL=https://sales.codexmine.com/api/v1 \
+            -t "$REGISTRY/salespilot-web:$TAG" -t "$REGISTRY/salespilot-web:latest" .
+          docker push "$REGISTRY/salespilot-web:$TAG"
+          docker push "$REGISTRY/salespilot-web:latest"
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH (web instance, then hop to backend)
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
+          ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          BACKEND_HOST: ${{ secrets.BACKEND_PRIVATE_IP }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          envs: IMAGE_TAG,ECR_REGISTRY,AWS_REGION,BACKEND_HOST
+          script: |
+            set -euo pipefail
+
+            # ── Web tier (this host) ────────────────────────────────────
+            cd ~/salespilot
+            git fetch origin main
+            git checkout main
+            git reset --hard origin/main
+
+            aws ecr get-login-password --region "$AWS_REGION" \
+              | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+            export ECR_REGISTRY
+            export IMAGE_TAG
+            docker compose -f docker-compose.web.yml pull
+            docker compose -f docker-compose.web.yml up -d --remove-orphans
+            docker image prune -af --filter "until=72h"
+
+            # ── Backend tier (private instance, reached by hopping through
+            #    this box — see docs/aws-deployment.md Phase 4/10) ───────
+            ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/salespilot-key.pem "ec2-user@${BACKEND_HOST}" \
+              ECR_REGISTRY="$ECR_REGISTRY" IMAGE_TAG="$IMAGE_TAG" AWS_REGION="$AWS_REGION" bash -s <<'REMOTE'
+              set -euo pipefail
+              cd ~/salespilot
+              git fetch origin main
+              git checkout main
+              git reset --hard origin/main
+
+              aws ecr get-login-password --region "$AWS_REGION" \
+                | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+              export ECR_REGISTRY
+              export IMAGE_TAG
+              docker compose -f docker-compose.backend.yml pull
+              docker compose -f docker-compose.backend.yml up -d --remove-orphans
+              docker compose -f docker-compose.backend.yml exec -T api alembic upgrade head
+              docker image prune -af --filter "until=72h"
+            REMOTE

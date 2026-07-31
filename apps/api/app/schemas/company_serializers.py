@@ -11,6 +11,7 @@ from app.schemas.companies import (
     CompanyResponse,
     CompanyTagResponse,
 )
+from app.services.storage_service import build_media_url
 
 
 def serialize_company_tag(tag: Tag) -> CompanyTagResponse:
@@ -87,7 +88,7 @@ def serialize_company_attachment(attachment: Attachment) -> CompanyAttachmentRes
         id=str(attachment.id),
         company_id=str(attachment.company_id),
         filename=attachment.filename,
-        file_url=f"/media/{attachment.file_key}",
+        file_url=build_media_url(attachment.file_key),
         file_size=attachment.file_size,
         mime_type=attachment.mime_type,
         uploaded_by=str(attachment.uploaded_by) if attachment.uploaded_by else None,

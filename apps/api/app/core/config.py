@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -132,13 +132,27 @@ class Settings(BaseSettings):
     research_website_fetch_timeout_seconds: int = 8
     research_website_max_bytes: int = 500_000
 
-    # ─── File uploads (organization logo) ──────────────────────────────────────
-    # Local disk storage — no cloud storage credentials exist in this project
-    # yet. `upload_dir` is relative to the app's working directory and must be
-    # a Docker volume (not container-ephemeral storage) to survive rebuilds.
+    # ─── File uploads (organization/company logos, lead/company attachments) ──
+    # "local" writes to `upload_dir` (must be a Docker volume, not
+    # container-ephemeral storage, to survive rebuilds) and serves it back via
+    # the /media StaticFiles mount in main.py. "s3" writes to `s3_bucket_name`
+    # instead — see storage_service.py for the two backends. Credentials for
+    # "s3" come from the default boto3 chain (EC2 instance role in
+    # production), never from settings here.
+    storage_backend: Literal["local", "s3"] = "local"
     upload_dir: str = "uploads"
     max_logo_size_mb: int = 5
     max_attachment_size_mb: int = 25
+    s3_bucket_name: str | None = None
+    s3_region: str | None = None
+    # Logos live under this key prefix and are bucket-policy public-read (see
+    # docs/aws-deployment.md) so `logo_url` can be persisted as a permanent
+    # URL, the same way the local backend persists a permanent "/media/..."
+    # URL. Attachments live outside this prefix and stay private — their URL
+    # is a short-lived presigned GET computed fresh on every read, never
+    # persisted (see build_media_url in storage_service.py).
+    s3_public_prefix: str = "logos"
+    s3_presigned_url_expire_seconds: int = 3600
     # Used to build the absolute `logo_url` returned to clients — the browser
     # requests media directly from the API origin, same as NEXT_PUBLIC_API_URL
     # on the frontend points there for JSON endpoints.
@@ -188,6 +202,14 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             value = [origin.strip() for origin in value.split(",")]
         return [origin.rstrip("/") for origin in value]
+
+    @model_validator(mode="after")
+    def _require_s3_config_when_enabled(self) -> "Settings":
+        if self.storage_backend == "s3" and (not self.s3_bucket_name or not self.s3_region):
+            raise ValueError(
+                "STORAGE_BACKEND=s3 requires both S3_BUCKET_NAME and S3_REGION to be set."
+            )
+        return self
 
 
 

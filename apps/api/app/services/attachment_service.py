@@ -33,13 +33,9 @@ class AttachmentService:
         lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None,
     ) -> Attachment:
         if lead_id is not None:
-            file_key, _public_url, file_size = await self.storage.save_lead_attachment(
-                organization_id, lead_id, file
-            )
+            file_key, file_size = await self.storage.save_lead_attachment(organization_id, lead_id, file)
         elif company_id is not None:
-            file_key, _public_url, file_size = await self.storage.save_company_attachment(
-                organization_id, company_id, file
-            )
+            file_key, file_size = await self.storage.save_company_attachment(organization_id, company_id, file)
         else:
             raise ValidationError("An attachment must belong to a lead or a company.")
 

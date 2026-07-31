@@ -1,0 +1,48 @@
+# Private-subnet tier for sales.codexmine.com — see docs/aws-deployment.md.
+# Runs on the "salespilot-backend" EC2 instance: FastAPI + Celery
+# worker/beat + Redis. Has no public IP and no ports published to the
+# internet — the "salespilot-backend-sg" security group only allows inbound
+# :8000 from the web instance's security group, and :22 from the same for
+# the bastion-hop deploy in .github/workflows/deploy.yml.
+#
+# No `postgres` service: DATABASE_URL in .env.production points at RDS.
+# No file volume for uploads: STORAGE_BACKEND=s3 in .env.production means
+# logos/attachments go to S3, not local disk (see
+# app/services/storage_service.py).
+#
+# Run from the repo root on the backend instance:
+#   docker compose -f docker-compose.backend.yml up -d
+
+services:
+  api:
+    image: ${ECR_REGISTRY}/salespilot-api:${IMAGE_TAG:-latest}
+    env_file: .env.production
+    restart: unless-stopped
+    ports: ["8000:8000"]
+
+  worker:
+    image: ${ECR_REGISTRY}/salespilot-api:${IMAGE_TAG:-latest}
+    env_file: .env.production
+    command:
+      [
+        "celery", "-A", "app.workers.celery_app", "worker",
+        "--loglevel=info",
+        "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,celery",
+        "--concurrency=2",
+      ]
+    restart: unless-stopped
+
+  beat:
+    image: ${ECR_REGISTRY}/salespilot-api:${IMAGE_TAG:-latest}
+    env_file: .env.production
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel=info"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes: [redis_data:/data]
+    restart: unless-stopped
+    expose: ["6379"]
+
+volumes:
+  redis_data: {}

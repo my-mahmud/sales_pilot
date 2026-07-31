@@ -38,11 +38,15 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
-# Serves uploaded organization logos (see app/services/storage_service.py).
-# Not under api_v1_prefix — media is static content, not a versioned API.
-_uploads_dir = Path(settings.upload_dir)
-_uploads_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/media", StaticFiles(directory=str(_uploads_dir)), name="media")
+# Serves uploaded logos/attachments when storage_backend="local" (see
+# app/services/storage_service.py). Not under api_v1_prefix — media is
+# static content, not a versioned API. With storage_backend="s3", files are
+# served directly from S3 (public logos) or via presigned URLs
+# (private attachments), so there's nothing local to mount.
+if settings.storage_backend == "local":
+    _uploads_dir = Path(settings.upload_dir)
+    _uploads_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/media", StaticFiles(directory=str(_uploads_dir)), name="media")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[str(origin) for origin in settings.cors_origins],

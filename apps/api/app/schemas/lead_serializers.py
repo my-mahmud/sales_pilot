@@ -10,6 +10,7 @@ from app.schemas.leads import (
     NoteResponse,
     TagResponse,
 )
+from app.services.storage_service import build_media_url
 
 
 def serialize_tag(tag: Tag) -> TagResponse:
@@ -85,7 +86,7 @@ def serialize_attachment(attachment: Attachment) -> AttachmentResponse:
         id=str(attachment.id),
         lead_id=str(attachment.lead_id),
         filename=attachment.filename,
-        file_url=f"/media/{attachment.file_key}",
+        file_url=build_media_url(attachment.file_key),
         file_size=attachment.file_size,
         mime_type=attachment.mime_type,
         uploaded_by=str(attachment.uploaded_by) if attachment.uploaded_by else None,

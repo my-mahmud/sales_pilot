@@ -11,6 +11,7 @@ __pycache__/
 .env
 .env.*
 !.env.example
+!docker/.env.backend.example
 postgres_data/
 redis_data/
 prompts/

@@ -1,0 +1,29 @@
+# Public-subnet tier for sales.codexmine.com — see docs/aws-deployment.md.
+# Runs on the "salespilot-web" EC2 instance: nginx (TLS termination) + the
+# Next.js app. Talks to the API over the private VPC network at
+# http://backend.salespilot.internal:8000 (see docker/nginx.conf) — never
+# over the public internet.
+#
+# NEXT_PUBLIC_API_URL is NOT set here — Next.js bakes it into the browser
+# bundle at `docker build` time (see apps/web/Dockerfile and
+# .github/workflows/deploy.yml), so a runtime environment entry here would
+# have no effect on it.
+#
+# Run from the repo root on the web instance:
+#   docker compose -f docker-compose.web.yml up -d
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${HOME}/letsencrypt:/etc/letsencrypt:ro
+      - ${HOME}/certbot-www:/var/www/certbot:ro
+    depends_on: [web]
+    restart: unless-stopped
+
+  web:
+    image: ${ECR_REGISTRY}/salespilot-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    expose: ["3000"]
