@@ -9,10 +9,10 @@ the others.
 > **This is not a pure Free Tier deployment.** A real public/private network split needs
 > outbound internet access from the private subnet (LLM API calls, SMTP, Google OAuth, ECR
 > pulls), and AWS has no free way to provide that — see §1 for the honest cost breakdown
-> (roughly **$20-25/month** beyond what Free Tier covers). If you want a genuinely $0
-> deployment instead, use the single-instance design in this guide's previous revision — ask
-> and it can be restored — but it can't offer real network-tier isolation. This guide is the
-> tradeoff you chose: better architecture, small ongoing cost.
+> (roughly **$40-50/month** beyond what Free Tier covers, mostly the NAT Gateway). If you want
+> a genuinely $0 deployment instead, use the single-instance design in this guide's previous
+> revision — ask and it can be restored — but it can't offer real network-tier isolation. This
+> guide is the tradeoff you chose: better architecture, real ongoing cost.
 
 ---
 
@@ -34,13 +34,13 @@ File uploads (organization/company logos, lead/company attachments) go to S3 —
    │                                                                                     │
    │  ┌─────────── Public subnet 10.0.1.0/24 ───────────┐                               │
    │  │                                                   │                              │
-   │  │   ┌─────────────────────┐    ┌─────────────────┐ │                              │
-   │  │   │ EC2 salespilot-web  │    │ EC2 salespilot- │ │                              │
-   │  │   │ (Elastic IP)        │    │ nat (NAT         │ │                              │
-   │  │   │  nginx :80/:443 TLS │    │ instance,        │ │                              │
-   │  │   │  → web (Next.js)    │    │ Elastic IP)      │ │                              │
-   │  │   │  → backend (proxy)  │    │                  │ │                              │
-   │  │   └──────────┬──────────┘    └────────▲─────────┘ │                              │
+   │  │   ┌─────────────────────┐    ┌──────────────────┐│                              │
+   │  │   │ EC2 salespilot-web  │    │ NAT Gateway       ││                              │
+   │  │   │ (Elastic IP)        │    │ salespilot-nat-gw ││                              │
+   │  │   │  nginx :80/:443 TLS │    │ (managed, its own ││                              │
+   │  │   │  → web (Next.js)    │    │  Elastic IP)      ││                              │
+   │  │   │  → backend (proxy)  │    │                   ││                              │
+   │  │   └──────────┬──────────┘    └────────▲──────────┘│                              │
    │  └──────────────┼─────────────────────────┼──────────┘                              │
    │                 │ private VPC route        │ 0.0.0.0/0 (private subnet's route)     │
    │                 ▼                          │                                        │
@@ -74,11 +74,13 @@ File uploads (organization/company logos, lead/company attachments) go to S3 —
 - **Public/private split**: only the `web` instance (nginx + Next.js) is reachable from the
   internet. The API, Celery workers, Redis, and the database are unreachable from outside the
   VPC even if someone finds their IPs — the security groups don't allow it.
-- **NAT instance, not NAT Gateway**: the private subnet still needs outbound internet (the
-  backend calls LLM provider APIs, sends SMTP mail, exchanges Google OAuth tokens, and pulls
-  its own Docker image from ECR). A managed **NAT Gateway** costs ~$32+/month with no free
-  tier at all. A small EC2 acting as a NAT instance does the same job for the price of one
-  more `t3.micro` — see Phase 4.
+- **NAT Gateway for outbound internet**: the private subnet still needs it (the backend calls
+  LLM provider APIs, sends SMTP mail, exchanges Google OAuth tokens, and pulls its own Docker
+  image from ECR). A managed NAT Gateway costs ~$33+/month with no free tier at all — a
+  hand-rolled NAT instance (a small EC2 doing iptables MASQUERADE) is cheaper, but is also the
+  most common point of quiet failure in a DIY VPC (source/destination-check, iptables
+  persistence, AMI assumptions) — see Phase 4 for why this guide defaults to the managed
+  version.
 - **Private Route 53 hosted zone, not a hardcoded IP**: nginx on the web instance proxies API
   requests to `backend.salespilot.internal` (Phase 5), not a raw IP. If the backend instance
   is ever replaced, you update one DNS record instead of editing and redeploying nginx config.
@@ -98,9 +100,10 @@ File uploads (organization/company logos, lead/company attachments) go to S3 —
 
 | Resource | Count | Free Tier covers | Realistic cost beyond Free Tier |
 |---|---|---|---|
-| EC2 `t3.micro`/`t2.micro` | 3 (`web`, `backend`, `nat`) | 750 **account-wide** hours/month for 12 months — shared across ALL micro instances, not 750 each | 3 instances × ~730 hrs/month = ~2,190 hrs; ~1,440 hrs billed at ~$0.0104/hr ≈ **$15/month** |
-| EBS (root volumes) | 3 × 30 GB | 30 GB/month total for 12 months | ~60 GB over the limit × ~$0.08/GB-month (gp3) ≈ **$5/month** |
-| Elastic IP | 2 (`web`, `nat`) | Free while attached to a *running* instance | $0 as long as both stay attached & running — **billed hourly the instant either is stopped or unattached** |
+| EC2 `t3.micro`/`t2.micro` | 2 (`web`, `backend`) | 750 **account-wide** hours/month for 12 months — shared across ALL micro instances, not 750 each | 2 instances × ~730 hrs/month = ~1,460 hrs; ~710 hrs billed at ~$0.0104/hr ≈ **$7.4/month** |
+| NAT Gateway | 1 (`salespilot-nat-gw`) | **No free tier at all, any size** | ~$0.045/hr (~**$32.85/month** just for it existing) **+** ~$0.045/GB processed — this is the single biggest line item in this design |
+| EBS (root volumes) | 2 × 30 GB | 30 GB/month total for 12 months | ~30 GB over the limit × ~$0.08/GB-month (gp3) ≈ **$2.40/month** |
+| Elastic IP | 2 (`web`, NAT Gateway's) | Free while attached to a *running* instance/NAT Gateway | $0 as long as both stay attached & in-use — **billed hourly the instant either is released/unattached** |
 | RDS PostgreSQL | `db.t3.micro`/`db.t4g.micro`, 20 GB, single-AZ | 750 hrs + 20 GB for 12 months | ~$12-15/month after 12 months |
 | S3 | uploads + logos | 5 GB storage, 20k GET, 2k PUT/month (Always Free) | Pennies for a Phase-1 app's upload volume |
 | ECR | Docker image storage | 500 MB-month for 12 months | ~$0.10/GB-month beyond that — a few cents |
@@ -109,9 +112,12 @@ File uploads (organization/company logos, lead/company attachments) go to S3 —
 | Data transfer out | Low-traffic MVP | 100 GB/month (Always Free) | Pay-as-you-go past 100 GB |
 | Let's Encrypt (TLS) | via certbot | Free forever | $0 |
 
-**Bottom line: expect roughly $20-25/month beyond whatever Free Tier offsets, mainly the NAT
-instance and the 3rd EC2 instance's hours.** That's the price of real network segmentation on
-AWS — there's no way around the NAT cost specifically once anything sits in a private subnet.
+**Bottom line: expect roughly $40-50/month beyond whatever Free Tier offsets, and the NAT
+Gateway alone is most of it** (~$33/month baseline, running whether or not `backend` is making
+any calls, plus metered per-GB on top). That's real money for a Phase-1 app — if this starts to
+sting, the cheaper alternative is a hand-rolled NAT instance (~$3-8/month depending on Free
+Tier hours remaining) instead of the managed NAT Gateway; see the note at the end of Phase 4
+for why this guide defaults to the gateway anyway.
 
 Two account-safety steps to do right now, before touching anything else:
 
@@ -216,14 +222,15 @@ Two account-safety steps to do right now, before touching anything else:
 ## 4. Phase 2 — VPC and subnets
 
 VPC Console → **Your VPCs** → **Create VPC** → **VPC only** (not "VPC and more" — that wizard
-defaults to a paid NAT Gateway, and you're building the NAT instance by hand in Phase 4):
+creates its own NAT Gateway with a subnet layout that won't match the manual plan below; you'll
+create the NAT Gateway yourself against these exact subnets in Phase 4):
 
 1. Name: `salespilot-vpc`, IPv4 CIDR: `10.0.0.0/16`. Create.
 2. **Subnets** → **Create subnet**, in `salespilot-vpc`, create three:
 
    | Name | AZ | CIDR | Purpose |
    |---|---|---|---|
-   | `salespilot-public-1a` | e.g. `us-east-  1a` | `10.0.1.0/24` | `web` + `nat` instances |
+   | `salespilot-public-1a` | e.g. `us-east-1a` | `10.0.1.0/24` | `web` instance + the NAT Gateway |
    | `salespilot-private-1a` | same AZ as above | `10.0.2.0/24` | `backend` instance + RDS |
    | `salespilot-private-1b` | a **different** AZ, e.g. `us-east-1b` | `10.0.3.0/24` | empty — RDS requires a subnet group spanning 2 AZs even for a single-AZ database |
 
@@ -234,7 +241,7 @@ defaults to a paid NAT Gateway, and you're building the NAT instance by hand in 
      `0.0.0.0/0` → target **Internet Gateway** → `salespilot-igw`. **Subnet associations** →
      associate `salespilot-public-1a`.
    - `salespilot-private-rt`, VPC `salespilot-vpc`. Leave routes as just `local` for now — the
-     `0.0.0.0/0` → NAT instance route gets added in Phase 4, after the NAT instance exists.
+     `0.0.0.0/0` → NAT Gateway route gets added in Phase 4, after the NAT Gateway exists.
      **Subnet associations** → associate both `salespilot-private-1a` and
      `salespilot-private-1b`.
 5. **Subnet auto-assign public IP**: `salespilot-public-1a` → **Actions → Edit subnet settings**
@@ -256,13 +263,9 @@ EC2 Console → **Security groups** → **Create security group**, all in `sales
 | Inbound | HTTPS | 443 | `0.0.0.0/0` and `::/0` |
 | Outbound | All traffic | all | `0.0.0.0/0` (default) |
 
-**`salespilot-nat-sg`**
-
-| Direction | Type | Port | Source/Destination |
-|---|---|---|---|
-| Inbound | SSH | 22 | **My IP** |
-| Inbound | All traffic | all | `10.0.2.0/24` and `10.0.3.0/24` (the private subnets — the NAT instance must accept whatever traffic it's forwarding) |
-| Outbound | All traffic | all | `0.0.0.0/0` (default) |
+> Skip a `salespilot-nat-sg` — Phase 4 uses a managed NAT Gateway, which has no security group
+> of its own (traffic through it is controlled entirely by the route tables and the security
+> groups on `web`/`backend`, not on the gateway itself).
 
 **`salespilot-backend-sg`**
 
@@ -270,7 +273,7 @@ EC2 Console → **Security groups** → **Create security group**, all in `sales
 |---|---|---|---|
 | Inbound | Custom TCP | 8000 | `salespilot-web-sg` (select the security group itself, not an IP — this is how nginx reaches the API) |
 | Inbound | SSH | 22 | `salespilot-web-sg` (the bastion hop — GitHub Actions and you both SSH to `web` first, then to `backend` from there) |
-| Outbound | All traffic | all | `0.0.0.0/0` (default — egress actually flows via the NAT instance, per the private route table) |
+| Outbound | All traffic | all | `0.0.0.0/0` (default — egress actually flows via the NAT Gateway, per the private route table) |
 
 **`salespilot-db-sg`**
 
@@ -281,62 +284,43 @@ EC2 Console → **Security groups** → **Create security group**, all in `sales
 
 ---
 
-## 6. Phase 4 — Launch the NAT instance
+## 6. Phase 4 — NAT for the private subnet's outbound internet
 
-1. EC2 Console → **Launch instance** → name `salespilot-nat`.
-2. AMI: **Amazon Linux 2023**. Instance type: **t3.micro** (or `t2.micro`, whichever your
-   account's Free Tier page shows as eligible).
-3. Key pair: reuse or create `salespilot-key` (you'll reuse this same key pair for `web` and
-   `backend` too, so one `.pem` file gets you everywhere).
-4. Network settings: VPC `salespilot-vpc`, subnet `salespilot-public-1a`, **auto-assign public
-   IP: enable**, security group `salespilot-nat-sg`.
-5. Launch. Then:
-   - EC2 Console → **Elastic IPs** → **Allocate** → **Associate** with `salespilot-nat`
-     (gives the private subnet a stable outbound IP).
-   - Select the instance → **Actions → Networking → Change source/destination check** →
-     **Stop**. **This is the single most common thing people forget when building a NAT
-     instance** — without it, the instance silently refuses to forward any traffic that isn't
-     addressed to itself.
+**Use a managed NAT Gateway.** A hand-rolled NAT instance (iptables MASQUERADE on a plain EC2
+box) is cheaper but has more ways to silently fail — wrong AMI networking assumptions,
+source/destination-check left on, iptables rules not persisting across reboot — and isn't
+worth the fragility once you've hit that once. A NAT Gateway costs more (§1) but is a managed
+AWS service: you point a route at it and it works.
 
-6. SSH in and configure IP forwarding + NAT:
+1. VPC Console → **NAT gateways** → **Create NAT gateway**.
+2. Name: `salespilot-nat-gw`. Subnet: **`salespilot-public-1a`** (a NAT Gateway always lives in
+   a *public* subnet — that's what gives it internet access to relay through).
+3. Connectivity type: **Public**.
+4. Elastic IP allocation: **Allocate Elastic IP** (or pick one you already allocated).
+5. Create. It takes a minute or two to become **Available**.
+6. VPC Console → **Route tables** → `salespilot-private-rt` → **Edit routes** → add
+   `0.0.0.0/0` → target **NAT Gateway** → select `salespilot-nat-gw`. If a stale route to the
+   old NAT instance is still there from an earlier attempt, delete that row first — a route
+   table can only have one `0.0.0.0/0` route.
+7. Confirm both private subnets are still associated with `salespilot-private-rt` (**Subnet
+   associations** tab) — `salespilot-private-1a` (where `backend` will live) and
+   `salespilot-private-1b`.
 
-   ```bash
-   ssh -i salespilot-key.pem ec2-user@<NAT_ELASTIC_IP>
-   ```
+**Clean up the abandoned NAT instance**, if you launched one: EC2 Console → select
+`salespilot-nat` → **Instance state → Terminate**. Then **Elastic IPs** → find the one that was
+associated with it → **Actions → Release Elastic IP address** (an unattached Elastic IP bills
+hourly even doing nothing — this is the single easiest way to rack up a surprise charge after
+switching approaches like this). If you also created `salespilot-nat-sg`, you can leave it
+unattached (security groups cost nothing) or delete it for tidiness.
 
-   ```bash
-   sudo tee /etc/sysctl.d/99-nat.conf <<'EOF'
-   net.ipv4.ip_forward = 1
-   EOF
-   sudo sysctl --system
+You won't be able to fully verify outbound connectivity works until the `backend` instance
+exists (Phase 8) — come back and test with `curl -I https://api.anthropic.com` from `backend`
+once it's launched.
 
-   sudo dnf install -y iptables
-   sudo iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE
-   sudo mkdir -p /etc/sysconfig
-   sudo iptables-save | sudo tee /etc/sysconfig/iptables
-
-   sudo tee /etc/systemd/system/nat-iptables.service <<'EOF'
-   [Unit]
-   Description=Restore NAT iptables rules
-   After=network.target
-
-   [Service]
-   Type=oneshot
-   ExecStart=/usr/sbin/iptables-restore /etc/sysconfig/iptables
-   RemainAfterExit=yes
-
-   [Install]
-   WantedBy=multi-user.target
-   EOF
-
-   sudo systemctl enable --now nat-iptables.service
-   ```
-
-7. Back in the VPC Console: **Route tables** → `salespilot-private-rt` → **Edit routes** → add
-   `0.0.0.0/0` → target **Instance** → select `salespilot-nat`.
-
-You won't be able to fully verify this works until the `backend` instance exists (Phase 8) —
-come back and test with `curl https://google.com` from `backend` once it's launched.
+> If you'd rather revisit the cheaper NAT-instance route later (once the rest of the
+> deployment is working and you understand the moving parts better), the previous revision of
+> this guide had the full iptables/systemd setup — ask and it can be added back as an
+> alternative alongside this section.
 
 ---
 
@@ -494,8 +478,9 @@ has its own direct internet route):
 curl -I https://api.anthropic.com   # or any external host — just confirm it doesn't hang/time out
 ```
 
-If this hangs, recheck: source/destination check disabled on `salespilot-nat`, the private
-route table's `0.0.0.0/0` route target, and `salespilot-nat-sg`'s inbound rule.
+If this hangs, recheck: the NAT Gateway shows **Available** (not still Pending/Failed), the
+private route table's `0.0.0.0/0` route target actually points at `salespilot-nat-gw` (not a
+leftover NAT-instance route), and `salespilot-backend-sg`'s outbound rule allows all traffic.
 
 Clone the repo onto **both** instances (each runs its own half of the stack):
 
@@ -617,7 +602,7 @@ docker run --rm \
   -v ~/certbot-www:/var/www/certbot \
   certbot/certbot certonly --webroot -w /var/www/certbot \
   -d sales.codexmine.com \
-  --email <your-email> --agree-tos --no-eff-email --non-interactive
+  --email mahmudulmk.dev2@gmail.com --agree-tos --no-eff-email --non-interactive
 
 docker stop nginx-bootstrap
 docker compose -f docker-compose.web.yml up -d
@@ -737,7 +722,7 @@ docker compose -f docker-compose.backend.yml logs -f api worker beat
 
 | Symptom | Likely cause |
 |---|---|
-| `backend` has no internet access (`curl` hangs) | Source/destination check still enabled on `salespilot-nat`, or the private route table's `0.0.0.0/0` route isn't pointing at the NAT instance, or `salespilot-nat-sg` doesn't allow the private subnets' CIDRs inbound. |
+| `backend` has no internet access (`curl` hangs) | NAT Gateway isn't in **Available** state yet, the private route table's `0.0.0.0/0` route isn't pointing at `salespilot-nat-gw` (check for a stale route to an old NAT instance), or `salespilot-backend-sg`'s outbound rule was narrowed from the default "all traffic". |
 | `web`'s nginx can't reach the API | `backend.salespilot.internal` DNS record missing/wrong, the private hosted zone isn't associated with `salespilot-vpc`, or `salespilot-backend-sg` doesn't allow port 8000 from `salespilot-web-sg`. |
 | RDS creation fails / can't pick free tier | The DB subnet group needs subnets in ≥2 AZs — confirm `salespilot-private-1b` exists in a different AZ than `salespilot-private-1a`. |
 | GitHub Actions SSH step fails at the `web` hop | `EC2_HOST`/`EC2_SSH_KEY` secrets wrong, or `salespilot-web-sg` port 22 is still "My IP"-restricted (see the go-live checklist). |
@@ -753,9 +738,12 @@ docker compose -f docker-compose.backend.yml logs -f api worker beat
 - **Multiple `backend`/`web` instances behind a real load balancer**, once the NAT/EC2 cost of
   this design is already being paid and traffic justifies horizontal scaling.
 - **RDS Multi-AZ** for automatic failover once uptime matters more than the extra cost.
-- **VPC endpoints for S3 and ECR** (Gateway endpoint for S3 is free) to remove those two
-  services' traffic from the NAT instance entirely — worth doing once the NAT instance's
-  bandwidth becomes a bottleneck; not needed at Phase-1 traffic levels.
+- **A VPC Gateway endpoint for S3** (genuinely free, unlike the NAT Gateway) routes `backend`'s
+  S3 traffic directly instead of through the NAT Gateway — since the NAT Gateway bills per GB
+  processed, this is worth doing fairly early once upload/download volume grows, not just a
+  someday optimization. Interface endpoints for ECR exist too but cost ~$0.01/hr each per AZ,
+  so weigh that against how much image-pull traffic is actually flowing through the NAT Gateway
+  before adding them.
 - **CloudFront** in front of `web`'s nginx for CDN caching of Next.js static assets — skipped
   here because caching in front of cookie-authenticated dynamic routes is an easy way to leak
   one user's page to another if misconfigured; worth doing carefully later, not on day one.

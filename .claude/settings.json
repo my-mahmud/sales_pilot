@@ -21,7 +21,16 @@
       "Bash(curl -s -o /dev/null -w \"inbox -> %{http_code}\\\\n\" \"http://localhost:3001/inbox\")",
       "Bash(command -v chromium-cli)",
       "Bash(command -v npx)",
-      "Bash(curl -s -o /dev/null -w \"postgres check via pg_isready not available, trying psql\\\\n\")"
+      "Bash(curl -s -o /dev/null -w \"postgres check via pg_isready not available, trying psql\\\\n\")",
+      "Bash(curl -s http://localhost:3000/)",
+      "Bash(curl -s -o /dev/null -w \"HTTP %{http_code}\\\\n\" http://localhost:3001/)",
+      "Bash(curl -s http://localhost:3001/)",
+      "Bash(find / -iname \"chromium-cli*\" 2>/dev/null | head -20; echo \"---\"; find / -iname \"*playwright*\" -maxdepth 4 2>/dev/null | grep -i bin | head -20)",
+      "Read(//m//**)",
+      "Bash(chromium-cli)",
+      "Read(//c/ProgramData/chocolatey/bin/**)",
+      "Bash(where npx *)",
+      "Bash(npx --yes playwright@1.49.1 install chromium --with-deps)"
     ]
   }
 }

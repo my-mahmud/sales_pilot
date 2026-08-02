@@ -7,7 +7,6 @@ import { MailCheck } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { GuestGuard } from "@/components/guards";
-import { CenteredLayout } from "@/components/layout/centered-layout";
 import { AuthCard } from "@/features/auth/components/auth-card";
 import { RegisterForm } from "@/features/auth/components/register-form";
 import { authService } from "@/features/auth/services/auth.service";
@@ -28,51 +27,47 @@ export function RegisterPageContent(): React.ReactElement {
 
   if (registeredEmail) {
     return (
-      <CenteredLayout maxWidthClassName="max-w-sm">
-        <AuthCard title="Check your email">
-          <EmptyState
-            icon={MailCheck}
-            title="Verify your email address"
-            description={`We sent a verification link to ${registeredEmail}. Follow it to activate your account, or continue to your dashboard now — some actions will be limited until you verify.`}
-            action={
-              <div className="flex flex-col gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => resendMutation.mutate()}
-                  isLoading={resendMutation.isPending}
-                >
-                  Resend email
-                </Button>
-                <Button asChild size="sm">
-                  <Link href="/dashboard">Continue to dashboard</Link>
-                </Button>
-              </div>
-            }
-          />
-        </AuthCard>
-      </CenteredLayout>
+      <AuthCard title="Check your email">
+        <EmptyState
+          icon={MailCheck}
+          title="Verify your email address"
+          description={`We sent a verification link to ${registeredEmail}. Follow it to activate your account, or continue to your dashboard now — some actions will be limited until you verify.`}
+          action={
+            <div className="flex flex-col gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => resendMutation.mutate()}
+                isLoading={resendMutation.isPending}
+              >
+                Resend email
+              </Button>
+              <Button asChild size="sm">
+                <Link href="/dashboard">Continue to dashboard</Link>
+              </Button>
+            </div>
+          }
+        />
+      </AuthCard>
     );
   }
 
   return (
     <GuestGuard>
-      <CenteredLayout maxWidthClassName="max-w-md">
-        <AuthCard
-          title="Create your workspace"
-          description="Start your 14-day trial. No credit card required."
-          footer={
-            <>
-              Already have an account?{" "}
-              <Link href="/login" className="font-medium text-primary hover:underline">
-                Sign in
-              </Link>
-            </>
-          }
-        >
-          <RegisterForm onSuccess={setRegisteredEmail} />
-        </AuthCard>
-      </CenteredLayout>
+      <AuthCard
+        title="Create your workspace"
+        description="Start your 14-day trial. No credit card required."
+        footer={
+          <>
+            Already have an account?{" "}
+            <Link href="/login" className="font-medium text-primary hover:underline">
+              Sign in
+            </Link>
+          </>
+        }
+      >
+        <RegisterForm onSuccess={setRegisteredEmail} />
+      </AuthCard>
     </GuestGuard>
   );
 }

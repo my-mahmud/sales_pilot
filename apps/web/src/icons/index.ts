@@ -167,4 +167,13 @@ export {
   LayoutList,
   Columns3,
   Rows3,
+  Database,
+  ArrowDown,
+  Webhook,
+  BookOpen,
+  Cpu,
+  Layers,
+  Quote,
+  Cloud,
+  Infinity as InfinityIcon,
 } from "lucide-react";
