@@ -134,6 +134,30 @@ async def send_password_reset_email(*, to: str, first_name: str, token: str) -> 
     await send_email(to=to, subject="Reset your password", html_body=html, text_body=text)
 
 
+async def send_dunning_reminder_email(*, to: str, first_name: str, organization_name: str) -> None:
+    """Fired by `billing.dunning_check` (Celery beat, daily) for
+    subscriptions still `PAST_DUE` — a reminder alongside the in-app
+    `Notification`, deduplicated by the caller so this never sends more than
+    once per 24h per subscription."""
+    settings = get_settings()
+    billing_url = f"{settings.frontend_url}/settings/billing"
+    html = _wrapper(
+        preheader=f"We still can't process payment for {organization_name}.",
+        title=f"Hi {first_name}, we still can't process your payment",
+        body_html=(
+            f"<p>Your subscription for <strong>{organization_name}</strong> is past due. "
+            "Please update your payment method to avoid service interruption.</p>"
+        ),
+        button_label="Update payment method",
+        button_url=billing_url,
+    )
+    text = (
+        f"Hi {first_name}, we still can't process your payment for {organization_name}.\n\n"
+        f"Update your payment method: {billing_url}"
+    )
+    await send_email(to=to, subject="Action needed: update your payment method", html_body=html, text_body=text)
+
+
 async def send_invitation_email(*, to: str, organization_name: str, token: str) -> None:
     settings = get_settings()
     accept_url = f"{settings.frontend_url}/accept-invitation?token={token}"

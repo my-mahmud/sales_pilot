@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.session import get_db
 from app.exceptions.errors import AuthenticationError, ValidationError
 from app.schemas.common import ApiResponse
+from app.services.billing.webhook_service import BillingWebhookService
+from app.services.billing.webhook_signature import verify_stripe_webhook_signature
 from app.services.communication.inbound_email_service import InboundEmailService
 from app.services.email.email_tracking_service import EmailTrackingService
 from app.services.email.webhook_signature import verify_inbound_webhook_auth, verify_webhook_signature
@@ -61,4 +63,19 @@ async def receive_email_webhook(
 
     payload = _parse_json_body(body)
     await EmailTrackingService(db).ingest_webhook_event(provider, payload)
+    return ApiResponse(message="Event processed.")
+
+
+@router.post("/billing/stripe", response_model=ApiResponse[None])
+async def receive_billing_webhook(request: Request, db: AsyncSession = Depends(get_db)) -> ApiResponse[None]:
+    """Same shape as `receive_email_webhook`, verbatim: raw body first,
+    signature verified before anything else, 401 before any parsing or DB
+    touch. Stripe signs with the `Stripe-Signature` header, not a generic
+    scheme, so this reuses `verify_stripe_webhook_signature` (Stripe's own
+    SDK verifier) instead of `verify_webhook_signature` above."""
+    body = await request.body()
+    signature_header = request.headers.get("stripe-signature", "")
+    verified_event = verify_stripe_webhook_signature(payload=body, signature_header=signature_header)
+
+    await BillingWebhookService(db).ingest_event(provider="stripe", verified_event=verified_event)
     return ApiResponse(message="Event processed.")

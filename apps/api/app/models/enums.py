@@ -364,6 +364,13 @@ class NotificationTypeEnum(str, enum.Enum):
     CAMPAIGN_STEP_UPCOMING = "campaign_step_upcoming"
     CAMPAIGN_COMPLETED = "campaign_completed"
     SYSTEM = "system"
+    # Billing (Webhook Ingestion & Background Jobs module). Column is a plain
+    # String(50) (see Notification model), so these members are
+    # migration-free — same pattern as the MEETING_REMINDER/IntegrationTypeEnum
+    # additions above.
+    BILLING_PAYMENT_FAILED = "billing_payment_failed"
+    BILLING_SUBSCRIPTION_CANCELLED = "billing_subscription_cancelled"
+    BILLING_DUNNING_REMINDER = "billing_dunning_reminder"
 
 
 class AuditActionEnum(str, enum.Enum):

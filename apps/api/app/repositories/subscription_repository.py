@@ -1,0 +1,78 @@
+import uuid
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.enums import PlanIntervalEnum, SubscriptionStatusEnum
+from app.models.remaining_domains import Subscription
+
+
+class SubscriptionRepository:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+
+    async def get_by_organization_id(self, organization_id: uuid.UUID) -> Subscription | None:
+        return await self.db.scalar(select(Subscription).where(Subscription.organization_id == organization_id))
+
+    async def get_by_stripe_subscription_id(self, stripe_subscription_id: str) -> Subscription | None:
+        return await self.db.scalar(
+            select(Subscription).where(Subscription.stripe_subscription_id == stripe_subscription_id)
+        )
+
+    async def get_by_stripe_customer_id(self, stripe_customer_id: str) -> Subscription | None:
+        return await self.db.scalar(
+            select(Subscription).where(Subscription.stripe_customer_id == stripe_customer_id)
+        )
+
+    async def list_past_due(self) -> list[Subscription]:
+        result = await self.db.scalars(
+            select(Subscription).where(Subscription.status == SubscriptionStatusEnum.PAST_DUE.value)
+        )
+        return list(result)
+
+    async def upsert_from_stripe(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        stripe_subscription_id: str,
+        stripe_customer_id: str,
+        plan_id: uuid.UUID,
+        status: str,
+        interval: PlanIntervalEnum,
+        current_period_start: datetime | None,
+        current_period_end: datetime | None,
+        cancel_at_period_end: bool,
+        last_event_created_at: int | None,
+    ) -> Subscription:
+        """Create-or-update by `organization_id` (1:1, per the model
+        docstring). Handles both today's actual baseline — no local
+        `Subscription` row exists yet until the first checkout completes —
+        and the eventual "every org gets a Free-plan row at creation"
+        lifecycle §4 of the design doc describes, without this module
+        needing to touch organization creation itself."""
+        subscription = await self.get_by_organization_id(organization_id)
+        metadata = dict((subscription.metadata_ if subscription else None) or {})
+        if last_event_created_at is not None:
+            metadata["last_stripe_event_created_at"] = last_event_created_at
+
+        if subscription is None:
+            subscription = Subscription(
+                organization_id=organization_id, plan_id=plan_id, status=status, interval=interval.value,
+                stripe_subscription_id=stripe_subscription_id, stripe_customer_id=stripe_customer_id,
+                current_period_start=current_period_start, current_period_end=current_period_end,
+                cancel_at_period_end=cancel_at_period_end, metadata_=metadata or None,
+            )
+            self.db.add(subscription)
+        else:
+            subscription.plan_id = plan_id
+            subscription.status = status
+            subscription.interval = interval.value
+            subscription.stripe_subscription_id = stripe_subscription_id
+            subscription.stripe_customer_id = stripe_customer_id
+            subscription.current_period_start = current_period_start
+            subscription.current_period_end = current_period_end
+            subscription.cancel_at_period_end = cancel_at_period_end
+            subscription.metadata_ = metadata or None
+        await self.db.flush()
+        return subscription

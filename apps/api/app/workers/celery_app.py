@@ -39,9 +39,15 @@ Queues:
   dashboard reads; `check_scheduled_reports` runs hourly and delivers any
   due saved Report — isolated so a slow daily aggregation pass never delays
   the other queues' usual sub-minute tasks.
+- `billing` — Webhook Ingestion & Background Jobs (app/workers/
+  billing_tasks.py). `process_pending_events` runs every 90 seconds as the
+  retry backstop for webhook rows a crash left mid-dispatch;
+  `rollup_usage`/`dunning_check` run hourly/daily — isolated so a webhook
+  processing retry never competes with AI/email queues, and so a burst of
+  Stripe redeliveries can't delay unrelated background work.
 
 Run a worker locally with:
-  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,celery
+  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
 Run beat (for scheduled sends + hourly metrics) alongside it with:
   celery -A app.workers.celery_app beat --loglevel=info
 """
@@ -96,6 +102,7 @@ celery_app.conf.update(
         "meetings.*": {"queue": "meetings"},
         "campaigns.*": {"queue": "campaigns"},
         "analytics.*": {"queue": "analytics"},
+        "billing.*": {"queue": "billing"},
     },
     task_time_limit=get_settings().ai_job_timeout_seconds * 2,
     task_soft_time_limit=get_settings().ai_job_timeout_seconds,
@@ -126,6 +133,18 @@ celery_app.conf.update(
             "task": "analytics.check_scheduled_reports",
             "schedule": 3600.0,
         },
+        "rollup-billing-usage": {
+            "task": "billing.rollup_usage",
+            "schedule": 3600.0,
+        },
+        "process-pending-billing-events": {
+            "task": "billing.process_pending_events",
+            "schedule": 90.0,
+        },
+        "billing-dunning-check": {
+            "task": "billing.dunning_check",
+            "schedule": crontab(hour=3, minute=0),
+        },
     },
 )
 
@@ -135,6 +154,7 @@ celery_app.autodiscover_tasks(["app.workers"])
 # always has them registered even if autodiscovery misses a packaging edge.
 from app.workers import ai_tasks  # noqa: E402,F401
 from app.workers import analytics_tasks  # noqa: E402,F401
+from app.workers import billing_tasks  # noqa: E402,F401
 from app.workers import campaign_scheduler_tasks  # noqa: E402,F401
 from app.workers import email_tasks  # noqa: E402,F401
 from app.workers import email_metrics_tasks  # noqa: E402,F401

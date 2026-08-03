@@ -6,15 +6,21 @@ same shape, same reasoning"). This is the third instance of that pattern: an
 `ABC` provider interface + one concrete implementation + a single-dispatch
 factory function.
 
-This is the ONLY place the `stripe` SDK is imported and where Stripe-specific
-types are ever spoken. `SubscriptionService`/`BillingWebhookService` (prompts
-15-17) call `get_payment_provider()` and only ever see the small
-provider-agnostic dataclasses below — never a `stripe.*` type. Unlike
-`llm_client.py`'s per-branch deferred imports, `stripe` is imported at module
-level here: there is only one provider today, and keeping the import
-module-level (rather than deferred like the multi-provider LLM factory) is
-fine as long as it stays isolated to this one file, which is what actually
-matters.
+This is the primary place the `stripe` SDK is imported and where
+Stripe-specific types are ever spoken. `SubscriptionService`/
+`BillingWebhookService` (prompts 15-17) call `get_payment_provider()` and
+only ever see the small provider-agnostic dataclasses below — never a
+`stripe.*` type. `app.services.billing.webhook_signature` is the one other
+file in this package that also imports `stripe` directly (it needs only
+`stripe.Webhook.construct_event`, not a full authenticated client, so the
+webhook route doesn't have to require `stripe_secret_key` just to verify a
+signature) — it reuses `provider_event_from_stripe_event` below rather than
+re-deriving the `ProviderEvent` mapping. Outside `app/services/billing/*`,
+nothing imports `stripe` directly. Unlike `llm_client.py`'s per-branch
+deferred imports, `stripe` is imported at module level here: there is only
+one provider today, and keeping the import module-level (rather than
+deferred like the multi-provider LLM factory) is fine as long as it stays
+isolated to this package, which is what actually matters.
 
 Every Stripe SDK exception is caught and re-raised as `PaymentProviderError`
 so no route or service anywhere else ever branches on a Stripe-specific
@@ -32,7 +38,7 @@ from app.core.config import get_settings
 from app.exceptions.errors import PaymentProviderError
 
 
-def _to_datetime(epoch_seconds: int | None) -> datetime | None:
+def epoch_to_datetime(epoch_seconds: int | None) -> datetime | None:
     if epoch_seconds is None:
         return None
     return datetime.fromtimestamp(epoch_seconds, tz=timezone.utc)
@@ -86,6 +92,9 @@ class PaymentProvider(ABC):
     async def create_billing_portal_session(self, *, customer_id: str, return_url: str) -> str: ...
 
     @abstractmethod
+    async def get_subscription(self, *, subscription_id: str) -> ProviderSubscription: ...
+
+    @abstractmethod
     async def update_subscription(
         self, *, subscription_id: str, new_price_id: str, proration_behavior: str
     ) -> ProviderSubscription: ...
@@ -118,10 +127,10 @@ def _provider_subscription_from_stripe(subscription: "stripe.Subscription") -> P
         customer_id=subscription["customer"],
         status=subscription["status"],
         price_id=price.get("id"),
-        current_period_start=_to_datetime(
+        current_period_start=epoch_to_datetime(
             subscription.get("current_period_start") or item.get("current_period_start")
         ),
-        current_period_end=_to_datetime(
+        current_period_end=epoch_to_datetime(
             subscription.get("current_period_end") or item.get("current_period_end")
         ),
         cancel_at_period_end=bool(subscription.get("cancel_at_period_end")),
@@ -138,6 +147,15 @@ def _provider_payment_method_from_stripe(payment_method: "stripe.PaymentMethod")
         exp_month=card.get("exp_month"),
         exp_year=card.get("exp_year"),
     )
+
+
+def provider_event_from_stripe_event(event: "stripe.Event") -> ProviderEvent:
+    """The one place a verified `stripe.Event` is turned into the
+    provider-agnostic `ProviderEvent` shape — shared by
+    `StripePaymentProvider.verify_webhook_signature` and
+    `app.services.billing.webhook_signature` so the mapping exists exactly
+    once regardless of which of those two call sites verified the event."""
+    return ProviderEvent(id=event["id"], type=event["type"], data=event["data"]["object"], raw=event.to_dict())
 
 
 class StripePaymentProvider(PaymentProvider):
@@ -179,6 +197,18 @@ class StripePaymentProvider(PaymentProvider):
         except stripe.StripeError as exc:
             raise PaymentProviderError(f"Failed to create Stripe billing portal session: {exc}") from exc
         return session["url"]
+
+    async def get_subscription(self, *, subscription_id: str) -> ProviderSubscription:
+        """Added for the Webhook Ingestion module's `checkout.session.
+        completed` handler: the checkout session event payload only carries
+        the new subscription's id, not its price/period — this fetches the
+        full object so the handler can resolve `Plan`/`interval` and seed
+        `current_period_start/end` correctly."""
+        try:
+            subscription = await self._client.v1.subscriptions.retrieve_async(subscription_id)
+        except stripe.StripeError as exc:
+            raise PaymentProviderError(f"Failed to retrieve Stripe subscription: {exc}") from exc
+        return _provider_subscription_from_stripe(subscription)
 
     async def update_subscription(
         self, *, subscription_id: str, new_price_id: str, proration_behavior: str
@@ -248,9 +278,7 @@ class StripePaymentProvider(PaymentProvider):
             event = stripe.Webhook.construct_event(payload, signature_header, self._webhook_secret)
         except (stripe.SignatureVerificationError, ValueError) as exc:
             raise PaymentProviderError(f"Invalid Stripe webhook signature: {exc}") from exc
-        return ProviderEvent(
-            id=event["id"], type=event["type"], data=event["data"]["object"], raw=event.to_dict()
-        )
+        return provider_event_from_stripe_event(event)
 
 
 def get_payment_provider() -> PaymentProvider:
