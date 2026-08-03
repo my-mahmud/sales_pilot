@@ -26,6 +26,7 @@ export function normalizeApiError(error: unknown): ApiErrorShape {
             : "We couldn't reach the server. Check your connection and try again.",
         fieldErrors: null,
         isNetworkError: error.code !== "ERR_CANCELED",
+        meta: null,
       };
     }
 
@@ -39,6 +40,7 @@ export function normalizeApiError(error: unknown): ApiErrorShape {
       message: body?.message || fallbackMessageForStatus(error.response.status),
       fieldErrors,
       isNetworkError: false,
+      meta: (body?.meta as Record<string, unknown> | undefined) ?? null,
     };
   }
 
@@ -48,7 +50,28 @@ export function normalizeApiError(error: unknown): ApiErrorShape {
     message: "Something unexpected happened. Please try again.",
     fieldErrors: null,
     isNetworkError: false,
+    meta: null,
   };
+}
+
+/** `meta` shape carried by a `plan_limit_exceeded` (402) error — see `PlanLimitExceededError` in `app/exceptions/errors.py`. */
+export interface PlanLimitExceededMeta {
+  featureKey: string;
+  limit: number | null;
+  current: number;
+}
+
+/** Returns the plan-limit meta if `error` is a `plan_limit_exceeded` failure, `null` otherwise — the one error code across the whole app that gets a specific "upgrade" prompt instead of a generic toast (see `docs/billing-architecture.md` §5.1 and `features/billing/components/plan-limit-banner.tsx`). */
+export function getPlanLimitExceededMeta(error: unknown): PlanLimitExceededMeta | null {
+  const normalized = normalizeApiError(error);
+  if (normalized.code !== "plan_limit_exceeded" || !normalized.meta) return null;
+  const { feature_key, limit, current } = normalized.meta as {
+    feature_key?: string;
+    limit?: number | null;
+    current?: number;
+  };
+  if (typeof feature_key !== "string" || typeof current !== "number") return null;
+  return { featureKey: feature_key, limit: limit ?? null, current };
 }
 
 function fallbackMessageForStatus(status: number): string {

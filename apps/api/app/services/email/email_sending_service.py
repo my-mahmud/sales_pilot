@@ -296,6 +296,39 @@ class EmailSendingService:
             if not await self._within_send_window(email, organization):
                 return email  # left as-is; the scheduler reconsiders it next tick
 
+        # Billing -> Plan Enforcement: `ai_emails_per_day` is a distinct
+        # concept from the mailbox-level `daily_send_limit` above — it's a
+        # per-organization-plan cap, not a per-mailbox-provider one, and
+        # (unlike that limit) is surfaced as a clear, upgrade-oriented
+        # rejection rather than a silent defer-to-tomorrow, so the frontend
+        # can render the "Upgrade to Pro" prompt `PlanLimitExceededError.meta`
+        # carries. Deliberately placed after every other early-return gate
+        # above (suppression, mailbox daily limit, send-window) — a
+        # reservation must only be taken immediately before dispatch is truly
+        # about to happen, or an unrelated early return would strand a
+        # consumed slot no send ever used. Atomic INCR-first — see
+        # `EntitlementService.reserve_ai_email_send`'s docstring for why this,
+        # not a plain count check, is what closes the concurrent-request
+        # race; released in the `except EmailSendError` branch below if the
+        # send that follows doesn't end up succeeding.
+        if email.ai_generated:
+            from app.exceptions.errors import PlanLimitExceededError
+            from app.services.billing.entitlement_service import EntitlementService
+
+            try:
+                await EntitlementService(self.db).reserve_ai_email_send(email.organization_id)
+            except PlanLimitExceededError as exc:
+                await self.emails.update(
+                    email, {"current_status": "failed", "send_error": str(exc)}, updated_by=actor.id
+                )
+                await self.audit_log.record(
+                    organization_id=email.organization_id, actor_id=actor.id, actor_email=actor.email,
+                    action=AuditActionEnum.UPDATE, resource_type="email", resource_id=email.id,
+                    changes={"event": "email_send_failed", "reason": "ai_emails_per_day_limit_reached"},
+                )
+                await self.db.commit()
+                raise
+
         # Sender Mailbox Management: a specific mailbox chosen at compose time
         # (Manual Email / AI Email / campaign step / test send) is tagged
         # onto the row's `personalization_data` — no schema migration needed,
@@ -308,6 +341,10 @@ class EmailSendingService:
             email.organization_id, mailbox_id=uuid.UUID(sender_mailbox_id) if sender_mailbox_id else None
         )
         if credentials is None:
+            if email.ai_generated:
+                from app.services.billing.entitlement_service import EntitlementService
+
+                await EntitlementService(self.db).release_ai_email_reservation(email.organization_id)
             message = "No outreach sending mailbox is configured for this organization."
             await self.emails.update(email, {"current_status": "failed", "send_error": message}, updated_by=actor.id)
             await self.audit_log.record(
@@ -338,6 +375,14 @@ class EmailSendingService:
                 subject=email.subject, body_html=final_html, body_text=final_text,
             )
         except EmailSendError as exc:
+            if email.ai_generated:
+                from app.services.billing.entitlement_service import EntitlementService
+
+                # This attempt's reservation must be released — it didn't
+                # result in a sent email, so it must not consume today's
+                # quota. If `_handle_send_failure` reschedules a retry, that
+                # later attempt takes its own fresh reservation when it runs.
+                await EntitlementService(self.db).release_ai_email_reservation(email.organization_id)
             return await self._handle_send_failure(email, exc, actor=actor, mark_failed_immediately=mark_failed_immediately)
 
         await self.emails.update(

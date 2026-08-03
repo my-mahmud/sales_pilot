@@ -31,6 +31,13 @@ class LeadRepository:
             )
         )
 
+    async def count_for_organization(self, organization_id: uuid.UUID) -> int:
+        return await self.db.scalar(
+            select(func.count(Lead.id)).where(
+                Lead.organization_id == organization_id, Lead.deleted_at.is_(None)
+            )
+        ) or 0
+
     async def get_by_email(self, organization_id: uuid.UUID, email: str) -> Lead | None:
         return await self.db.scalar(
             select(Lead).where(

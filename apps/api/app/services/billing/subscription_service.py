@@ -134,6 +134,28 @@ class SubscriptionService:
             subscription.plan = plan
             return subscription
 
+        if new_plan_slug == "free":
+            # Free has no `stripe_price_id_*` (`_resolve_price_id` would raise)
+            # — downgrading a paid org to Free is "cancel the Stripe
+            # subscription" plus a local plan_id flip, same as
+            # `cancel_subscription`'s local-only branch and
+            # `BillingWebhookService._handle_subscription_deleted` (design
+            # doc §4). Immediate, not at-period-end: the user explicitly
+            # chose Free, not "cancel later."
+            provider = get_payment_provider()
+            await provider.cancel_subscription(subscription_id=subscription.stripe_subscription_id, at_period_end=False)
+            subscription = await self.subscriptions.update(
+                subscription, {"plan_id": plan.id, "interval": interval.value}
+            )
+            await self._record_billing_change(
+                organization_id=organization_id, actor=actor, resource_id=subscription.id,
+                changes={"event": "plan_change_downgrade_to_free", "plan_slug": new_plan_slug},
+            )
+            await self.db.commit()
+            await self.db.refresh(subscription)
+            subscription.plan = plan
+            return subscription
+
         price_id = self._resolve_price_id(plan, interval)
         provider = get_payment_provider()
         await provider.update_subscription(

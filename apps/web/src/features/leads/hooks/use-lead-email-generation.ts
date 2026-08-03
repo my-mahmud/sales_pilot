@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AI_JOB_QUERY_KEY } from "@/features/ai/hooks/use-ai-job";
 import type { AIJobResponse, AIOutputResponse } from "@/features/ai/types";
+import { notifyPlanLimitOrError } from "@/features/billing/lib/notify-plan-limit-error";
 import { normalizeApiError } from "@/lib/api/errors";
 import { leadService } from "../services/lead.service";
 import type {
@@ -60,7 +61,9 @@ export function useGenerateLeadEmail(): UseGenerateLeadEmailReturn {
       queryClient.setQueryData(AI_JOB_QUERY_KEY(job.id), job);
       toast.success("Email generation started.");
     },
-    onError: (error) => toast.error(normalizeApiError(error).message),
+    // A Free-plan org hitting the daily AI-email cap gets the "Upgrade to
+    // Pro" toast here instead of a generic error.
+    onError: (error) => notifyPlanLimitOrError(error),
   });
 
   return { generateEmail: (args) => mutation.mutateAsync(args), isGenerating: mutation.isPending };

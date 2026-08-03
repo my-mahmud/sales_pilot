@@ -5,9 +5,9 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_permission
+from app.auth.dependencies import require_permission, require_plan_feature
 from app.database.session import get_db
-from app.models.identity.models import User
+from app.models.identity.models import Organization, User
 from app.repositories.activity_repository import ActivityRepository
 from app.repositories.ai_job_repository import AIJobRepository
 from app.repositories.company_repository import CompanyRepository
@@ -335,6 +335,7 @@ async def trigger_company_research(
     company_id: uuid.UUID,
     force: bool = Query(default=False),
     user: User = Depends(require_permission("companies", "update")),
+    _plan_feature: Organization = Depends(require_plan_feature("ai_research")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[AIJobResponse]:
     job = await CompanyResearchService(db).trigger_research(

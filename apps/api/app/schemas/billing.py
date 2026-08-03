@@ -114,3 +114,22 @@ class InvoiceResponse(BaseModel):
     due_date: datetime | None
     paid_at: datetime | None
     created_at: datetime
+
+
+class UsageFeatureResponse(BaseModel):
+    feature_key: str
+    current: int
+    limit: int | None
+    is_unlimited: bool
+
+
+class UsageSummaryResponse(BaseModel):
+    organization_name: str
+    plan_name: str
+    plan_slug: str
+    subscription_status: str
+    billing_cycle: str
+    renew_date: datetime | None
+    emails_sent_today: int
+    emails_remaining_today: int | None
+    features: list[UsageFeatureResponse]

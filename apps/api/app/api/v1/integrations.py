@@ -19,11 +19,11 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import get_current_user
+from app.auth.dependencies import get_current_user, require_plan_feature
 from app.core.config import get_settings
 from app.database.session import get_db
 from app.exceptions.errors import CalendarProviderError
-from app.models.identity.models import User
+from app.models.identity.models import Organization, User
 from app.schemas.common import ApiResponse
 from app.schemas.meetings import CalendarConnectionStatusResponse
 from app.services.calendar.calendar_integration_service import CalendarIntegrationService
@@ -47,7 +47,9 @@ async def get_calendar_connection_status(
 
 @router.get("/connect")
 async def connect_google_calendar(
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    user: User = Depends(get_current_user),
+    _plan_feature: Organization = Depends(require_plan_feature("calendar_integration")),
+    db: AsyncSession = Depends(get_db),
 ) -> RedirectResponse:
     settings = get_settings()
     state = secrets.token_urlsafe(32)

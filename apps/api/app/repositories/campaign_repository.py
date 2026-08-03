@@ -12,6 +12,13 @@ class CampaignRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
+    async def count_for_organization(self, organization_id: uuid.UUID) -> int:
+        return await self.db.scalar(
+            select(func.count(Campaign.id)).where(
+                Campaign.organization_id == organization_id, Campaign.deleted_at.is_(None)
+            )
+        ) or 0
+
     async def get_by_id(self, campaign_id: uuid.UUID, organization_id: uuid.UUID) -> Campaign | None:
         return await self.db.scalar(
             select(Campaign)

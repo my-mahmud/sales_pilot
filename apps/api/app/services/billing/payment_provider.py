@@ -27,9 +27,11 @@ so no route or service anywhere else ever branches on a Stripe-specific
 exception type — mirrors `EmailSendError`'s role for `sender_client.py`.
 """
 
+import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 import stripe
@@ -125,29 +127,40 @@ class PaymentProvider(ABC):
 
 
 def _provider_subscription_from_stripe(subscription: "stripe.Subscription") -> ProviderSubscription:
-    items = (subscription.get("items") or {}).get("data") or []
+    """`subscription` is a typed API-resource object from a live `retrieve`/
+    `update` call (`self._client.v1.subscriptions.*`), not a plain dict —
+    unlike `StripeObject`s parsed from a webhook event payload, these typed
+    resources don't proxy `.get()` as dict-style access (`.get` itself
+    resolves through `__getattr__` as a *field* lookup and raises
+    `AttributeError: get`, since "get" isn't a real Stripe field). Convert
+    to a plain (recursively-converted) dict first so every `.get()` below
+    is genuine dict access."""
+    subscription_data = subscription.to_dict()
+    items = (subscription_data.get("items") or {}).get("data") or []
     item = items[0] if items else {}
     price = item.get("price") or {}
     return ProviderSubscription(
-        id=subscription["id"],
-        customer_id=subscription["customer"],
-        status=subscription["status"],
+        id=subscription_data["id"],
+        customer_id=subscription_data["customer"],
+        status=subscription_data["status"],
         price_id=price.get("id"),
         current_period_start=epoch_to_datetime(
-            subscription.get("current_period_start") or item.get("current_period_start")
+            subscription_data.get("current_period_start") or item.get("current_period_start")
         ),
         current_period_end=epoch_to_datetime(
-            subscription.get("current_period_end") or item.get("current_period_end")
+            subscription_data.get("current_period_end") or item.get("current_period_end")
         ),
-        cancel_at_period_end=bool(subscription.get("cancel_at_period_end")),
+        cancel_at_period_end=bool(subscription_data.get("cancel_at_period_end")),
     )
 
 
 def _provider_payment_method_from_stripe(payment_method: "stripe.PaymentMethod") -> ProviderPaymentMethod:
-    card = payment_method.get("card") or {}
+    """Same typed-resource caveat as `_provider_subscription_from_stripe` — convert to a plain dict before `.get()`."""
+    payment_method_data = payment_method.to_dict()
+    card = payment_method_data.get("card") or {}
     return ProviderPaymentMethod(
-        id=payment_method["id"],
-        type=payment_method["type"],
+        id=payment_method_data["id"],
+        type=payment_method_data["type"],
         brand=card.get("brand"),
         last4=card.get("last4"),
         exp_month=card.get("exp_month"),
@@ -155,13 +168,37 @@ def _provider_payment_method_from_stripe(payment_method: "stripe.PaymentMethod")
     )
 
 
+def _decimal_to_float(obj: Any) -> float:
+    if isinstance(obj, Decimal):
+        return float(obj)
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _json_safe(value: dict[str, Any]) -> dict[str, Any]:
+    """Newer `stripe-python` represents some numeric fields as
+    `decimal.Decimal` (for exactness) rather than `int`/`float`. That breaks
+    a plain `json.dumps` — which is exactly what SQLAlchemy's JSONB type
+    uses to serialize `BillingEvent.payload` and `Invoice.line_items` — with
+    `TypeError: Object of type Decimal is not JSON serializable`. Round-
+    tripping through `json.dumps`/`json.loads` with a numeric `default`
+    converts every `Decimal` to `float` (matching `_cents_to_amount`'s own
+    return type), so the result is both storable in a JSONB column and still
+    safe for downstream arithmetic (`cents / 100`) when read back."""
+    return json.loads(json.dumps(value, default=_decimal_to_float))
+
+
 def provider_event_from_stripe_event(event: "stripe.Event") -> ProviderEvent:
     """The one place a verified `stripe.Event` is turned into the
     provider-agnostic `ProviderEvent` shape — shared by
     `StripePaymentProvider.verify_webhook_signature` and
     `app.services.billing.webhook_signature` so the mapping exists exactly
-    once regardless of which of those two call sites verified the event."""
-    return ProviderEvent(id=event["id"], type=event["type"], data=event["data"]["object"], raw=event.to_dict())
+    once regardless of which of those two call sites verified the event.
+    `raw` is made JSON-safe (see `_json_safe`) and `data` is derived from
+    that same sanitized dict — not independently from the original
+    `stripe.Event` — so the two fields can never disagree on a Decimal a
+    handler already converted."""
+    raw = _json_safe(event.to_dict())
+    return ProviderEvent(id=event["id"], type=event["type"], data=raw["data"]["object"], raw=raw)
 
 
 class StripePaymentProvider(PaymentProvider):

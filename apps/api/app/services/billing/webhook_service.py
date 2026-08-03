@@ -341,6 +341,15 @@ class BillingWebhookService:
         before = _subscription_snapshot(existing)
         existing.status = SubscriptionStatusEnum.CANCELLED.value
         existing.cancelled_at = datetime.now(timezone.utc)
+        # A deleted Stripe subscription has no plan anymore — flip the local
+        # `plan_id` to the seeded Free plan too (design doc §4: "downgrade to
+        # Free is modeled as cancel the Stripe subscription... plus flipping
+        # Subscription.plan_id to the seeded Free Plan row"). `EntitlementService`
+        # enforces limits purely off `plan_id`, never `status`, so skipping this
+        # would leave a churned org with unlimited paid-tier access forever.
+        free_plan = await self.plans.get_by_slug("free")
+        if free_plan is not None:
+            existing.plan_id = free_plan.id
         _stamp_last_event(existing, event_created_at)
         await self.db.flush()
         await self.db.commit()

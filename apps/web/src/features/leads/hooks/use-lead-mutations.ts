@@ -2,6 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { notifyPlanLimitOrError } from "@/features/billing/lib/notify-plan-limit-error";
 import { normalizeApiError } from "@/lib/api/errors";
 import { leadService } from "../services/lead.service";
 import type { LeadCreateRequest, LeadResponse, LeadUpdateRequest } from "../types";
@@ -20,6 +21,10 @@ export function useCreateLead(): UseCreateLeadReturn {
       toast.success("Lead created.");
       void queryClient.invalidateQueries({ queryKey: ["leads", "list"] });
     },
+    // A Free-plan org hitting the 100-lead cap gets the "Upgrade to Pro" toast
+    // here (in addition to the field-error banner `lead-form-drawer.tsx` shows
+    // via `applyServerErrors`), not just a generic error.
+    onError: (error) => notifyPlanLimitOrError(error),
   });
   return { createLead: (payload) => mutation.mutateAsync(payload), isCreating: mutation.isPending };
 }

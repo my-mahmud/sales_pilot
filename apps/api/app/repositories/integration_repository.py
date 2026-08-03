@@ -1,7 +1,7 @@
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.remaining_domains import Integration
@@ -10,6 +10,19 @@ from app.models.remaining_domains import Integration
 class IntegrationRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+
+    async def count_org_level_by_types(self, organization_id: uuid.UUID, integration_types: tuple[str, ...]) -> int:
+        """Used by `EntitlementService` for the `mailboxes` plan limit —
+        `integration_types` is the caller's mailbox-vs-everything-else
+        distinction (see `entitlement_service.py`), not guessed here."""
+        return await self.db.scalar(
+            select(func.count(Integration.id)).where(
+                Integration.organization_id == organization_id,
+                Integration.user_id.is_(None),
+                Integration.integration_type.in_(integration_types),
+                Integration.deleted_at.is_(None),
+            )
+        ) or 0
 
     async def get_org_level(
         self, organization_id: uuid.UUID, integration_type: str

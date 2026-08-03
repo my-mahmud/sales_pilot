@@ -1,9 +1,11 @@
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import get_current_organization, get_current_user, require_permission
+from app.core.redis import get_redis
 from app.database.session import get_db
 from app.models.identity.models import Organization, User
 from app.schemas.billing import (
@@ -17,14 +19,17 @@ from app.schemas.billing import (
     PaymentMethodResponse,
     PlanResponse,
     SubscriptionResponse,
+    UsageSummaryResponse,
 )
 from app.schemas.billing_serializers import (
     serialize_invoice,
     serialize_payment_method,
     serialize_plan,
     serialize_subscription,
+    serialize_usage_summary,
 )
 from app.schemas.common import ApiResponse
+from app.services.billing.entitlement_service import EntitlementService
 from app.services.billing.invoice_service import InvoiceService
 from app.services.billing.payment_method_service import PaymentMethodService
 from app.services.billing.plan_service import PlanService
@@ -56,6 +61,17 @@ async def get_subscription(
 ) -> ApiResponse[SubscriptionResponse]:
     subscription = await SubscriptionService(db).get_current_subscription(organization.id)
     return ApiResponse(data=serialize_subscription(subscription))
+
+
+@router.get("/usage", response_model=ApiResponse[UsageSummaryResponse])
+async def get_usage(
+    organization: Organization = Depends(get_current_organization),
+    user: User = Depends(require_permission("billing", "read")),
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
+) -> ApiResponse[UsageSummaryResponse]:
+    summary = await EntitlementService(db, redis).get_usage_summary(organization.id)
+    return ApiResponse(data=serialize_usage_summary(summary))
 
 
 @router.post("/subscription/checkout", response_model=ApiResponse[CheckoutSessionResponse])

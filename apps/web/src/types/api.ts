@@ -18,4 +18,6 @@ export interface ApiErrorShape {
   message: string;
   fieldErrors: Record<string, string[]> | null;
   isNetworkError: boolean;
+  /** The response envelope's top-level `meta` — e.g. `{ feature_key, limit, current }` on a `plan_limit_exceeded` error. `null` for network errors or when the backend didn't send one. */
+  meta: Record<string, unknown> | null;
 }

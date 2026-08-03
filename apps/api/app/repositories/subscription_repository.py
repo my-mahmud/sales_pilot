@@ -69,11 +69,13 @@ class SubscriptionRepository:
         last_event_created_at: int | None,
     ) -> Subscription:
         """Create-or-update by `organization_id` (1:1, per the model
-        docstring). Handles both today's actual baseline — no local
-        `Subscription` row exists yet until the first checkout completes —
-        and the eventual "every org gets a Free-plan row at creation"
-        lifecycle §4 of the design doc describes, without this module
-        needing to touch organization creation itself."""
+        docstring). `OrganizationService.create_with_owner_role` already
+        seeds a Free-plan `Subscription` row for every org at creation time
+        (design doc §4), so the `subscription is None` branch below is a
+        defensive fallback — e.g. a webhook for an org whose Free plan
+        wasn't seeded (the free-plan lookup there is itself best-effort) —
+        not the common path. The common path is the `else` branch: update
+        the existing row in place as Stripe events arrive."""
         subscription = await self.get_by_organization_id(organization_id)
         metadata = dict((subscription.metadata_ if subscription else None) or {})
         if last_event_created_at is not None:

@@ -18,10 +18,10 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_permission
+from app.auth.dependencies import require_permission, require_plan_limit
 from app.database.session import get_db
 from app.exceptions.errors import NotFoundError
-from app.models.identity.models import User
+from app.models.identity.models import Organization, User
 from app.repositories.campaign_lead_repository import CampaignLeadRepository
 from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.email_repository import EmailRepository
@@ -87,6 +87,7 @@ async def list_campaigns(
 async def create_campaign(
     payload: CampaignCreateRequest,
     user: User = Depends(require_permission("campaigns", "create")),
+    _plan_limit: Organization = Depends(require_plan_limit("campaigns")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[CampaignResponse]:
     campaign = await CampaignService(db).create(organization_id=user.organization_id, payload=payload, actor=user)

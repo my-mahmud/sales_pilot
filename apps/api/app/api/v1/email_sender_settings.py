@@ -6,9 +6,9 @@ import uuid
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_permission
+from app.auth.dependencies import require_permission, require_plan_limit
 from app.database.session import get_db
-from app.models.identity.models import User
+from app.models.identity.models import Organization, User
 from app.schemas.common import ApiResponse
 from app.schemas.email_sending import (
     CreateSenderMailboxRequest,
@@ -93,6 +93,7 @@ async def list_sender_mailboxes(
 async def create_sender_mailbox(
     payload: CreateSenderMailboxRequest,
     user: User = Depends(require_permission("campaigns", "manage")),
+    _plan_limit: Organization = Depends(require_plan_limit("mailboxes")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[SenderMailboxResponse]:
     mailbox = await EmailSenderSettingsService(db).create_mailbox(user.organization_id, payload=payload, actor=user)

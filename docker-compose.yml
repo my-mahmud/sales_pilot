@@ -22,17 +22,18 @@ services:
   worker:
     # Same image as `api` — only the command differs. Consumes every queue
     # app/workers/celery_app.py defines (ai/research/email/sending/metrics/
-    # inbox/meetings/campaigns/analytics/celery) — this previously only
-    # listened on `ai,celery`, so every other module's Celery tasks
+    # inbox/meetings/campaigns/analytics/billing/celery) — this previously
+    # only listened on `ai,celery`, so every other module's Celery tasks
     # (research/email/reply finalize, scheduled sends, metrics aggregation,
-    # meeting reminders, campaign steps, analytics/reports) were dispatched
-    # but never actually consumed under `docker compose up`.
+    # meeting reminders, campaign steps, analytics/reports, billing usage
+    # rollup/webhook-retry/dunning) were dispatched but never actually
+    # consumed under `docker compose up`.
     build: { context: ./apps/api, dockerfile: Dockerfile }
     env_file: ./apps/api/.env
     environment:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ai_sales_agent
       - REDIS_URL=redis://redis:6379/0
-    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,celery", "--concurrency=4"]
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery", "--concurrency=4"]
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }

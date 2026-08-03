@@ -10,6 +10,7 @@ import {
   Briefcase,
   Building2,
   CalendarDays,
+  CreditCard,
   FileText,
   History,
   Inbox,
@@ -96,6 +97,7 @@ const navigation: NavEntry[] = [
       { href: "/settings/security", label: "Security", icon: Shield },
       { href: "/settings/organization", label: "Organization", icon: Building2 },
       { href: "/settings/calendar", label: "Calendar", icon: CalendarDays },
+      { href: "/settings/billing", label: "Billing", icon: CreditCard },
     ],
   },
 ];

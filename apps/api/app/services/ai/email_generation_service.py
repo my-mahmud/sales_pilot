@@ -127,6 +127,17 @@ class EmailGenerationService:
 
         context = self._build_context(company_research, analysis, custom_instruction, prior_content)
 
+        # Billing -> Plan Enforcement: a courtesy check, not the hard
+        # enforcement boundary — that lives in `EmailSendingService.
+        # _attempt_send`'s atomic reserve/release around the actual send,
+        # since only a *sent* AI email consumes a day's quota (see
+        # `EntitlementService`'s module docstring). This just avoids
+        # spending LLM generation cost on a draft that's already certain to
+        # be blocked from sending today.
+        from app.services.billing.entitlement_service import EntitlementService
+
+        await EntitlementService(self.db).check_limit(organization_id, "ai_emails_per_day")
+
         job = await self.ai_job_service.run_job(
             organization_id=organization_id,
             job_type="generate_email",

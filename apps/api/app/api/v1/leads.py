@@ -6,11 +6,12 @@ from typing import Literal
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import require_permission
+from app.auth.dependencies import require_permission, require_plan_feature, require_plan_limit
 from app.database.session import get_db
 from app.exceptions.errors import NotFoundError, ValidationError
 from app.models.enums import EmailTemplateTypeEnum, EmailToneEnum
-from app.models.identity.models import User
+from app.models.identity.models import Organization, User
+from app.services.billing.entitlement_service import EntitlementService
 from app.repositories.activity_repository import ActivityRepository
 from app.repositories.campaign_lead_repository import CampaignLeadRepository
 from app.repositories.conversation_repository import ConversationRepository
@@ -166,6 +167,7 @@ async def list_leads(
 async def create_lead(
     payload: LeadCreateRequest,
     user: User = Depends(require_permission("leads", "create")),
+    _plan_limit: Organization = Depends(require_plan_limit("leads")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[LeadResponse]:
     lead = await LeadService(db).create(
@@ -218,6 +220,16 @@ async def import_leads(
         raise ValidationError(
             "Mapping must be valid JSON.", errors={"mapping": ["Invalid JSON."]}
         ) from exc
+
+    # Batch size isn't known statically (it depends on the uploaded file), so
+    # this can't be a route-level `Depends(require_plan_limit(...))` — resolve
+    # the row count the same way `preview` already does, then check the whole
+    # batch against the plan's `leads` limit before committing a single row.
+    # `preview` only reads the file, never persists anything, so re-checking
+    # it here doesn't duplicate any commit-side logic.
+    row_count_preview = await service.preview(file)
+    await file.seek(0)
+    await EntitlementService(db).check_limit(user.organization_id, "leads", amount=row_count_preview.total_rows)
 
     result = await service.commit(
         organization_id=user.organization_id,
@@ -320,6 +332,7 @@ async def bulk_trigger_lead_research(
 async def bulk_generate_emails(
     payload: BulkLeadEmailGenerationRequest,
     user: User = Depends(require_permission("leads", "bulk")),
+    _plan_feature: Organization = Depends(require_plan_feature("ai_personalization")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[BulkEmailGenerationResponse]:
     queued, errors = await EmailGenerationService(db).bulk_generate(
@@ -437,6 +450,7 @@ async def generate_lead_email(
     lead_id: uuid.UUID,
     payload: GenerateEmailRequest,
     user: User = Depends(require_permission("leads", "update")),
+    _plan_feature: Organization = Depends(require_plan_feature("ai_personalization")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[AIJobResponse]:
     job = await EmailGenerationService(db).generate_email(
@@ -470,6 +484,7 @@ async def regenerate_lead_email(
     lead_id: uuid.UUID,
     payload: RegenerateEmailRequest,
     user: User = Depends(require_permission("leads", "update")),
+    _plan_feature: Organization = Depends(require_plan_feature("ai_personalization")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[AIJobResponse]:
     service = EmailGenerationService(db)

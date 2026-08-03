@@ -9,6 +9,7 @@ from app.auth.dependencies import (
     ensure_same_organization,
     get_current_organization,
     require_permission,
+    require_plan_limit,
 )
 from app.core.config import Settings, get_settings
 from app.database.session import get_db
@@ -151,6 +152,7 @@ async def list_roles(
 async def invite_user(
     payload: InviteUserRequest,
     user: User = Depends(require_permission("users", "create")),
+    _plan_limit: Organization = Depends(require_plan_limit("users")),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ApiResponse[InvitationResponse]:

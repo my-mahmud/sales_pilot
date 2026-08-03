@@ -9,7 +9,10 @@ from app.schemas.billing import (
     PlanResponse,
     SubscriptionPlanSummary,
     SubscriptionResponse,
+    UsageFeatureResponse,
+    UsageSummaryResponse,
 )
+from app.services.billing.entitlement_service import UsageSummary
 
 
 def serialize_plan_feature(feature: PlanFeature) -> PlanFeatureResponse:
@@ -69,6 +72,25 @@ def serialize_payment_method(payment_method: PaymentMethod) -> PaymentMethodResp
         exp_year=payment_method.exp_year,
         is_default=payment_method.is_default,
         created_at=payment_method.created_at,
+    )
+
+
+def serialize_usage_summary(summary: UsageSummary) -> UsageSummaryResponse:
+    return UsageSummaryResponse(
+        organization_name=summary.organization_name,
+        plan_name=summary.plan_name,
+        plan_slug=summary.plan_slug,
+        subscription_status=summary.subscription_status,
+        billing_cycle=summary.interval,
+        renew_date=summary.current_period_end,
+        emails_sent_today=summary.emails_sent_today,
+        emails_remaining_today=summary.emails_remaining_today,
+        features=[
+            UsageFeatureResponse(
+                feature_key=f.feature_key, current=f.current, limit=f.limit, is_unlimited=f.is_unlimited
+            )
+            for f in summary.features
+        ],
     )
 
 

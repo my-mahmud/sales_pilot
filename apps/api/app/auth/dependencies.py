@@ -39,6 +39,7 @@ from app.repositories.session_repository import SessionRepository
 from app.repositories.user_repository import UserRepository
 from app.security.permissions import role_priority
 from app.security.tokens import decode_token
+from app.services.billing.entitlement_service import EntitlementService
 from app.services.rbac_service import RBACService
 
 _LOGIN_BLOCKED_STATUSES = {
@@ -189,6 +190,35 @@ def require_role(role_name: str, *, at_least: bool = False):
 
 require_organization_owner = require_role(RoleNameEnum.OWNER.value)
 require_admin = require_role(RoleNameEnum.ADMIN.value, at_least=True)
+
+
+def require_plan_limit(feature_key: str, amount: int = 1):
+    """Depends(require_plan_limit("campaigns")) — checks the organization's
+    current plan allows `amount` more of this resource before the route
+    handler runs; raises `PlanLimitExceededError` (402) otherwise. Layered on
+    top of, not instead of, `require_permission` — add both, same as every
+    route already composes multiple `Depends(...)` checks."""
+
+    async def dependency(
+        organization: Organization = Depends(get_current_organization), db: AsyncSession = Depends(get_db)
+    ) -> Organization:
+        await EntitlementService(db).check_limit(organization.id, feature_key, amount)
+        return organization
+
+    return dependency
+
+
+def require_plan_feature(feature_key: str):
+    """Depends(require_plan_feature("ai_research")) — checks the
+    organization's current plan has this feature enabled at all."""
+
+    async def dependency(
+        organization: Organization = Depends(get_current_organization), db: AsyncSession = Depends(get_db)
+    ) -> Organization:
+        await EntitlementService(db).check_feature(organization.id, feature_key)
+        return organization
+
+    return dependency
 
 
 def ensure_same_organization(resource_organization_id: uuid.UUID, user: User) -> None:

@@ -27,7 +27,7 @@ services:
       [
         "celery", "-A", "app.workers.celery_app", "worker",
         "--loglevel=info",
-        "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,celery",
+        "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery",
         "--concurrency=2",
       ]
     restart: unless-stopped
