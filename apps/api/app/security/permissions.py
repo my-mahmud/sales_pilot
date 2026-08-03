@@ -34,7 +34,10 @@ RESOURCE_ACTIONS: dict[str, tuple[str, ...]] = {
     # reports, so this grows the same way "campaigns" did in module 11.
     "reports": ("read", "create", "update", "delete"),
     "analytics": ("read",),
-    "billing": ("manage",),
+    # "read" gates viewing the Usage Dashboard / current plan / invoices;
+    # "manage" gates mutating actions (upgrade, downgrade, cancel, change
+    # payment method) and stays owner-only, same split "ai" already uses.
+    "billing": ("read", "manage"),
     "settings": ("manage",),
     # "read" gates viewing AI jobs/usage/prompts; "manage" gates configuration
     # (agents, keys, prompt activation) and job actions (retry/cancel/approve).
@@ -87,6 +90,10 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("notifications", "manage"),
         ("users", "read"),
         ("organizations", "read"),
+        # A manager should be able to view the Usage Dashboard, but not
+        # mutate billing (upgrade/downgrade/cancel/payment method) — that
+        # stays owner-only via billing.manage.
+        ("billing", "read"),
     ],
     RoleNameEnum.SALES: [
         ("leads", "create"),

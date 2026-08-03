@@ -442,6 +442,12 @@ class Plan(BaseModel):
     """
     Subscription plan definitions. Seeded at deploy time.
     is_active: False means the plan is no longer offered but existing subs continue.
+
+    Feature flags and limits used to live on `features: JSONB` here. That
+    column is dropped as of the Billing Foundation migration in favor of
+    `PlanFeature` — one row per (plan, feature_key), queryable and
+    admin-editable without a migration. Do not reintroduce a JSONB feature
+    blob on this model; `PlanFeature` is the single source of truth.
     """
     __tablename__ = "plans"
 
@@ -451,14 +457,15 @@ class Plan(BaseModel):
     price_monthly: Mapped[float] = mapped_column(Float, nullable=False)
     price_annual: Mapped[float] = mapped_column(Float, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), default="USD")
-    features: Mapped[Optional[dict]] = mapped_column(
-        JSONB, nullable=True,
-        comment="Feature flags and limits: {'leads_limit': 10000, 'ai_jobs_limit': 500}"
-    )
     stripe_price_id_monthly: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     stripe_price_id_annual: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+    # Relationships
+    plan_features: Mapped[List["PlanFeature"]] = relationship(
+        "PlanFeature", back_populates="plan", cascade="all, delete-orphan"
+    )
 
 
 class Subscription(BaseModel):
@@ -535,6 +542,10 @@ class Invoice(BaseModel):
     period_end: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     due_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    line_items: Mapped[Optional[dict]] = mapped_column(
+        JSONB, nullable=True,
+        comment="Stripe's line-item array verbatim, e.g. invoice.lines.data — a receipt, not a queryable entity."
+    )
 
     # Relationships
     subscription: Mapped[Optional["Subscription"]] = relationship(
@@ -602,4 +613,90 @@ class UsageRecord(BaseModel):
     __table_args__ = (
         Index("ix_usage_records_org_metric", "organization_id", "metric_name"),
         Index("ix_usage_records_period", "period_start", "period_end"),
+    )
+
+
+class PaymentMethod(BaseModel):
+    """A saved card reference for an organization. Card data itself never
+    touches SalesPilot — this is a pointer to a Stripe PaymentMethod object
+    (id, brand/last4/expiry for display), created via Stripe Checkout/the
+    Billing Portal/Elements, never entered directly against this API."""
+    __tablename__ = "payment_methods"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    stripe_payment_method_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    type: Mapped[str] = mapped_column(String(20), nullable=False, comment="'card'")
+    brand: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    last4: Mapped[Optional[str]] = mapped_column(String(4), nullable=True)
+    exp_month: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    exp_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class BillingEvent(BaseModel):
+    """
+    Durable, uniquely-keyed log of every inbound Stripe webhook event — the
+    webhook idempotency guarantee. Stripe delivers webhooks at-least-once;
+    without this table a retried delivery would double-apply (double-credit a
+    payment, re-send a "payment failed" notification, etc).
+
+    Deliberately NOT organization-scoped (no organization_id column) — same
+    treatment `Plan`/`PlanFeature` get as catalog/platform data. A Stripe
+    event id is globally unique and the org is resolved from the event
+    payload during processing (prompt 15), exactly like the existing inbound
+    email webhook handler resolves its subject from payload rather than a
+    route param.
+    """
+    __tablename__ = "billing_events"
+
+    provider: Mapped[str] = mapped_column(String(20), nullable=False, comment="'stripe'")
+    provider_event_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    event_type: Mapped[str] = mapped_column(
+        String(100), nullable=False, index=True,
+        comment="e.g. 'invoice.payment_failed'"
+    )
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False, comment="Raw event body, for replay/debugging")
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", index=True,
+        comment="'pending' | 'processed' | 'failed'"
+    )
+    processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", name="uq_billing_event_provider_event_id"),
+        Index("ix_billing_events_status_created", "status", "created_at"),
+    )
+
+
+class PlanFeature(BaseModel):
+    """
+    Single source of truth for plan feature flags and numeric limits — one
+    row per (plan, feature_key). Replaces the old `Plan.features` JSONB blob.
+
+    A boolean feature ("CRM access") is `is_enabled=True, limit_value=None`.
+    A numeric cap ("100 leads") is `limit_value=100, is_unlimited=False`.
+    "Unlimited leads" is `is_unlimited=True, limit_value=None`.
+
+    Deliberately NOT organization-scoped — catalog data like `Plan` itself.
+    """
+    __tablename__ = "plan_features"
+
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("plans.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    feature_key: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    limit_value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_unlimited: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    # Relationships
+    plan: Mapped["Plan"] = relationship("Plan", back_populates="plan_features")
+
+    __table_args__ = (
+        UniqueConstraint("plan_id", "feature_key", name="uq_plan_feature_plan_key"),
     )

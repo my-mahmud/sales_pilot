@@ -33,6 +33,7 @@ from app.models.remaining_domains import (  # noqa: F401
     Event, Metric, Report, DashboardWidget,
     Notification, APIKey, Integration, AuditLog,
     Plan, Subscription, Invoice, Payment, UsageRecord,
+    PaymentMethod, BillingEvent, PlanFeature,
 )
 
 __all__ = ["Base", "BaseModel"]

@@ -196,6 +196,16 @@ class Settings(BaseSettings):
     meeting_business_hours_start: int = 9
     meeting_business_hours_end: int = 17
 
+    # ─── Billing (Stripe) ───────────────────────────────────────────────────────
+    payment_provider: str = "stripe"
+    stripe_secret_key: str | None = None
+    stripe_publishable_key: str | None = None
+    # Unset means the billing webhook route rejects everything outright
+    # rather than silently accepting unauthenticated requests — same posture
+    # as inbound_email_basic_auth_password above.
+    stripe_webhook_secret: str | None = None
+    billing_portal_return_url: str = "http://localhost:3000/settings/billing"
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_origins(cls, value):

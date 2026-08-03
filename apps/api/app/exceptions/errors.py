@@ -206,3 +206,50 @@ class RecipientSuppressedError(AppError):
     status_code = 400
     error_code = "recipient_suppressed"
     default_message = "This recipient has unsubscribed or previously bounced and cannot be emailed."
+
+
+# ─── Billing / payment providers ───────────────────────────────────────────────
+
+class PaymentProviderError(AppError):
+    """Uniform wrapper for every payment-provider-SDK failure, mirroring
+    `LLMProviderError`/`EmailSendError`/`CalendarProviderError`'s role —
+    raised only by `app.services.billing.payment_provider` so no route or
+    service anywhere else ever catches a provider-specific exception type."""
+
+    status_code = 502
+    error_code = "payment_provider_error"
+    default_message = "The payment provider request failed."
+
+
+class SubscriptionNotFoundError(NotFoundError):
+    error_code = "subscription_not_found"
+    default_message = "Subscription not found."
+
+
+class PlanLimitExceededError(AppError):
+    """Raised by `EntitlementService` (prompt 16) when an organization's
+    current plan can't accommodate a requested action — either a numeric
+    limit would be exceeded (`limit` is the cap) or a boolean feature is
+    disabled for the plan (`limit=0`). `meta` carries enough for the
+    frontend to render a specific "Upgrade to Pro" prompt instead of a
+    generic error toast."""
+
+    status_code = 402
+    error_code = "plan_limit_exceeded"
+    default_message = "This action isn't available on your current plan."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        feature_key: str,
+        limit: int | None,
+        current: int,
+    ) -> None:
+        self.feature_key = feature_key
+        self.limit = limit
+        self.current = current
+        super().__init__(
+            message,
+            meta={"feature_key": feature_key, "limit": limit, "current": current},
+        )
