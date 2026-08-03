@@ -4,6 +4,7 @@ from app.api.v1 import (
     ai,
     analytics,
     auth,
+    billing,
     book,
     campaigns,
     companies,
@@ -48,4 +49,5 @@ router.include_router(campaigns.campaign_leads_router)
 router.include_router(dashboard.router)
 router.include_router(reports.router)
 router.include_router(notifications.router)
+router.include_router(billing.router)
 router.include_router(health.router)

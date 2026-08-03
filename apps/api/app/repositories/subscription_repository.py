@@ -1,8 +1,10 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.models.enums import PlanIntervalEnum, SubscriptionStatusEnum
 from app.models.remaining_domains import Subscription
@@ -13,7 +15,28 @@ class SubscriptionRepository:
         self.db = db
 
     async def get_by_organization_id(self, organization_id: uuid.UUID) -> Subscription | None:
-        return await self.db.scalar(select(Subscription).where(Subscription.organization_id == organization_id))
+        return await self.db.scalar(
+            select(Subscription)
+            .options(selectinload(Subscription.plan))
+            .where(Subscription.organization_id == organization_id)
+        )
+
+    async def create(
+        self, *, organization_id: uuid.UUID, plan_id: uuid.UUID, status: str, interval: PlanIntervalEnum,
+        **fields: Any,
+    ) -> Subscription:
+        subscription = Subscription(
+            organization_id=organization_id, plan_id=plan_id, status=status, interval=interval.value, **fields
+        )
+        self.db.add(subscription)
+        await self.db.flush()
+        return subscription
+
+    async def update(self, subscription: Subscription, changes: dict[str, Any]) -> Subscription:
+        for field, value in changes.items():
+            setattr(subscription, field, value)
+        await self.db.flush()
+        return subscription
 
     async def get_by_stripe_subscription_id(self, stripe_subscription_id: str) -> Subscription | None:
         return await self.db.scalar(

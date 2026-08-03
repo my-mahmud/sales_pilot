@@ -47,6 +47,23 @@ class OrganizationService:
         from app.services.ai.prompt_service import PromptService
 
         await PromptService(self.db).ensure_system_templates(organization.id)
+
+        # Billing -> Subscription API (prompt 16): every organization gets a
+        # Subscription row at creation time, defaulting to the seeded Free
+        # plan — no Stripe customer/subscription exists yet, those are
+        # created lazily on first checkout (see SubscriptionService). Same
+        # deferred-import rationale as PromptService above.
+        from app.models.enums import PlanIntervalEnum, SubscriptionStatusEnum
+        from app.repositories.plan_repository import PlanRepository
+        from app.repositories.subscription_repository import SubscriptionRepository
+
+        free_plan = await PlanRepository(self.db).get_by_slug("free")
+        if free_plan is not None:
+            await SubscriptionRepository(self.db).create(
+                organization_id=organization.id, plan_id=free_plan.id,
+                status=SubscriptionStatusEnum.ACTIVE.value, interval=PlanIntervalEnum.MONTHLY,
+            )
+
         owner_role = await self.roles.get_by_name(
             organization.id, RoleNameEnum.OWNER.value
         )

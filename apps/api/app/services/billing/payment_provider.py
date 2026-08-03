@@ -85,7 +85,8 @@ class PaymentProvider(ABC):
 
     @abstractmethod
     async def create_checkout_session(
-        self, *, customer_id: str, price_id: str, success_url: str, cancel_url: str
+        self, *, customer_id: str, price_id: str, success_url: str, cancel_url: str,
+        client_reference_id: str | None = None,
     ) -> CheckoutSession: ...
 
     @abstractmethod
@@ -107,6 +108,11 @@ class PaymentProvider(ABC):
 
     @abstractmethod
     async def list_payment_methods(self, *, customer_id: str) -> list[ProviderPaymentMethod]: ...
+
+    @abstractmethod
+    async def attach_payment_method(
+        self, *, customer_id: str, payment_method_id: str
+    ) -> ProviderPaymentMethod: ...
 
     @abstractmethod
     async def detach_payment_method(self, *, payment_method_id: str) -> None: ...
@@ -173,18 +179,24 @@ class StripePaymentProvider(PaymentProvider):
         return customer["id"]
 
     async def create_checkout_session(
-        self, *, customer_id: str, price_id: str, success_url: str, cancel_url: str
+        self, *, customer_id: str, price_id: str, success_url: str, cancel_url: str,
+        client_reference_id: str | None = None,
     ) -> CheckoutSession:
+        params: dict = {
+            "mode": "subscription",
+            "customer": customer_id,
+            "line_items": [{"price": price_id, "quantity": 1}],
+            "success_url": success_url,
+            "cancel_url": cancel_url,
+        }
+        if client_reference_id is not None:
+            # Consumed verbatim by the Webhook Ingestion module's
+            # `checkout.session.completed` handler to resolve which
+            # organization this session belongs to — see
+            # `_resolve_organization_id` in `webhook_service.py`.
+            params["client_reference_id"] = client_reference_id
         try:
-            session = await self._client.v1.checkout.sessions.create_async(
-                {
-                    "mode": "subscription",
-                    "customer": customer_id,
-                    "line_items": [{"price": price_id, "quantity": 1}],
-                    "success_url": success_url,
-                    "cancel_url": cancel_url,
-                }
-            )
+            session = await self._client.v1.checkout.sessions.create_async(params)
         except stripe.StripeError as exc:
             raise PaymentProviderError(f"Failed to create Stripe checkout session: {exc}") from exc
         return CheckoutSession(id=session["id"], url=session["url"])
@@ -256,6 +268,24 @@ class StripePaymentProvider(PaymentProvider):
         except stripe.StripeError as exc:
             raise PaymentProviderError(f"Failed to list Stripe payment methods: {exc}") from exc
         return [_provider_payment_method_from_stripe(pm) for pm in payment_methods["data"]]
+
+    async def attach_payment_method(
+        self, *, customer_id: str, payment_method_id: str
+    ) -> ProviderPaymentMethod:
+        """Attaches a `PaymentMethod` that was already created client-side
+        via Stripe Elements/`SetupIntent` — raw card data never reaches this
+        backend (see docs/billing-architecture.md §9). Attaching also fires
+        Stripe's own `payment_method.attached` webhook, so the local
+        `PaymentMethod` row is synced twice (here, for the immediate response
+        the caller needs, and via the webhook, which is idempotent by
+        `stripe_payment_method_id`)."""
+        try:
+            payment_method = await self._client.v1.payment_methods.attach_async(
+                payment_method_id, {"customer": customer_id}
+            )
+        except stripe.StripeError as exc:
+            raise PaymentProviderError(f"Failed to attach Stripe payment method: {exc}") from exc
+        return _provider_payment_method_from_stripe(payment_method)
 
     async def detach_payment_method(self, *, payment_method_id: str) -> None:
         try:
