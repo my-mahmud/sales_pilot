@@ -2,8 +2,8 @@
 Request/response schemas for the Organization module (CRM -> Organizations).
 
 Kept in a dedicated file rather than folded into schemas/auth.py: auth.py's
-`OrganizationResponse` is the minimal shape embedded in `/auth/me` and is left
-untouched (other code depends on its exact fields) — this module's
+`OrganizationResponse` is the minimal shape embedded in `/auth/me` and stays
+minimal (it only carries what the app chrome itself needs) — this module's
 `OrganizationDetailResponse` is the richer shape for the dedicated
 Organizations screens.
 """

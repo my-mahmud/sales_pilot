@@ -35,7 +35,7 @@ export function MultiSelect({
   emptyText = "No results found.",
   disabled,
   className,
-  maxVisibleChips = 3,
+  maxVisibleChips = 2,
 }: MultiSelectProps): React.ReactElement {
   const [open, setOpen] = useState(false);
   const listboxId = useId();
@@ -62,40 +62,44 @@ export function MultiSelect({
           aria-expanded={open}
           aria-controls={listboxId}
           className={cn(
-            "flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-card px-2.5 py-1.5",
+            "flex h-9 w-full items-center gap-1.5 overflow-hidden rounded-md border border-input bg-card px-2.5 py-1.5",
             "text-body-md transition-colors duration-fast ease-standard",
             "focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
             "disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
         >
-          {selectedOptions.length === 0 && <span className="text-muted-foreground">{placeholder}</span>}
-          {visible.map((option) => (
-            <span
-              key={option.value}
-              className="inline-flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-body-sm text-secondary-foreground"
-            >
-              {option.label}
+          {/* Chips stay on one line: they shrink and truncate so the trigger keeps a stable height. */}
+          <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+            {selectedOptions.length === 0 && <span className="truncate text-muted-foreground">{placeholder}</span>}
+            {visible.map((option) => (
               <span
-                role="button"
-                tabIndex={-1}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  toggle(option.value);
-                }}
-                className="rounded-sm hover:text-danger"
-                aria-label={`Remove ${option.label}`}
+                key={option.value}
+                title={option.label}
+                className="inline-flex min-w-0 shrink items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-body-sm text-secondary-foreground"
               >
-                <X className="size-3" />
+                <span className="truncate">{option.label}</span>
+                <span
+                  role="button"
+                  tabIndex={-1}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    toggle(option.value);
+                  }}
+                  className="shrink-0 rounded-sm hover:text-danger"
+                  aria-label={`Remove ${option.label}`}
+                >
+                  <X className="size-3" />
+                </span>
               </span>
-            </span>
-          ))}
-          {overflow > 0 && (
-            <span className="rounded bg-secondary px-1.5 py-0.5 text-body-sm text-secondary-foreground">
-              +{overflow}
-            </span>
-          )}
-          <ChevronsUpDown className="ml-auto size-4 shrink-0 opacity-50" />
+            ))}
+            {overflow > 0 && (
+              <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-body-sm text-secondary-foreground">
+                +{overflow}
+              </span>
+            )}
+          </span>
+          <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">

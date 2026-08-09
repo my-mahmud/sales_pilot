@@ -14,9 +14,12 @@ from app.database.base import Base
 from app.database.session import engine
 from app.exceptions.handlers import register_exception_handlers
 
-# Must run before any event loop is created (see module docstring) — the
-# AI LangGraph engine's Postgres checkpointer needs a selector-based loop
-# on Windows, so this has to land before uvicorn/pytest-asyncio spins one up.
+# The AI LangGraph engine's Postgres checkpointer needs a selector-based loop
+# on Windows. This only bites when the loop doesn't exist yet at import time —
+# i.e. `python -m app` and pytest, which import this module first. Under the
+# bare `uvicorn app.main:app` CLI it's a no-op (uvicorn imports the app from
+# *inside* its already-running loop), which is why nothing in the API's own
+# startup path may depend on the policy — see `bootstrap_checkpoint_tables`.
 ensure_selector_event_loop_policy()
 
 settings = get_settings()

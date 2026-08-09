@@ -1,13 +1,16 @@
 """ORM -> response-schema mapping for the Campaigns module."""
 
-from app.models.campaigns.models import Campaign, CampaignLead, Sequence, SequenceStep
-from app.models.enums import CampaignLeadStatusEnum
+from app.models.campaigns.models import Campaign, CampaignLead, CampaignStepRun, Sequence, SequenceStep
+from app.models.enums import CampaignLeadStatusEnum, CampaignStepRunStatusEnum
 from app.schemas.campaigns import (
     CampaignFunnelCounts,
     CampaignLeadLeadSummary,
     CampaignLeadResponse,
     CampaignOwnerResponse,
     CampaignResponse,
+    CampaignStepRunCounts,
+    CampaignStepRunLeadSummary,
+    CampaignStepRunResponse,
     SequenceResponse,
     SequenceStepResponse,
     SequenceStepTemplateSummary,
@@ -60,6 +63,11 @@ def serialize_campaign(
         send_start_hour=campaign.send_start_hour,
         send_end_hour=campaign.send_end_hour,
         requires_approval=get_requires_approval(campaign),
+        respect_send_window=campaign.respect_send_window,
+        scheduled_start_at=campaign.scheduled_start_at,
+        sender_mailbox_id=str(campaign.sender_mailbox_id) if campaign.sender_mailbox_id else None,
+        max_retries=campaign.max_retries,
+        retry_delay_seconds=campaign.retry_delay_seconds,
         started_at=campaign.started_at,
         completed_at=campaign.completed_at,
         enrolled_count=enrolled_count,
@@ -82,6 +90,8 @@ def _template_summary(template) -> SequenceStepTemplateSummary | None:
 
 
 def serialize_sequence_step(step: SequenceStep) -> SequenceStepResponse:
+    from app.services.campaigns.campaign_scheduler_service import step_interval
+
     rules, content_source = split_condition(step.condition)
     return SequenceStepResponse(
         id=str(step.id),
@@ -90,6 +100,9 @@ def serialize_sequence_step(step: SequenceStep) -> SequenceStepResponse:
         step_order=step.step_order,
         delay_days=step.delay_days,
         delay_hours=step.delay_hours,
+        delay_minutes=step.delay_minutes,
+        delay_seconds=step.delay_seconds,
+        delay_total_seconds=int(step_interval(step).total_seconds()),
         email_template_id=str(step.email_template_id) if step.email_template_id else None,
         email_template=_template_summary(step.email_template),
         content_source=content_source,
@@ -137,4 +150,45 @@ def serialize_campaign_lead(campaign_lead: CampaignLead) -> CampaignLeadResponse
         enrolled_at=campaign_lead.enrolled_at,
         completed_at=campaign_lead.completed_at,
         opted_out_at=campaign_lead.opted_out_at,
+    )
+
+
+def serialize_step_run(run: CampaignStepRun) -> CampaignStepRunResponse:
+    lead = run.lead
+    email = run.email
+    return CampaignStepRunResponse(
+        id=str(run.id),
+        campaign_id=str(run.campaign_id),
+        campaign_lead_id=str(run.campaign_lead_id),
+        lead=(
+            CampaignStepRunLeadSummary(
+                id=str(lead.id), full_name=lead.full_name, email=lead.email, company_name=lead.company_name
+            )
+            if lead
+            else None
+        ),
+        sequence_step_id=str(run.sequence_step_id),
+        step_order=run.step_order,
+        step_type=run.step_type,
+        status=run.status,
+        scheduled_at=run.scheduled_at,
+        started_at=run.started_at,
+        generated_at=run.generated_at,
+        sent_at=run.sent_at,
+        ai_job_id=str(run.ai_job_id) if run.ai_job_id else None,
+        ai_status=run.ai_status,
+        email_id=str(run.email_id) if run.email_id else None,
+        email_status=email.current_status if email else None,
+        email_subject=email.subject if email else None,
+        sender_mailbox_id=str(run.sender_mailbox_id) if run.sender_mailbox_id else None,
+        retry_count=run.retry_count,
+        error_message=run.error_message,
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+    )
+
+
+def step_run_counts(counts: dict[str, int]) -> CampaignStepRunCounts:
+    return CampaignStepRunCounts(
+        **{status.value: counts.get(status.value, 0) for status in CampaignStepRunStatusEnum}
     )

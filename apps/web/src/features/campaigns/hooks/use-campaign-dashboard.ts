@@ -15,11 +15,18 @@ export interface UseCampaignDashboardReturn {
   refetch: () => void;
 }
 
-export function useCampaignDashboard(campaignId: string): UseCampaignDashboardReturn {
+/** Live polling cadence, matched to the activity feed's. */
+const LIVE_REFETCH_MS = 5_000;
+
+export function useCampaignDashboard(
+  campaignId: string,
+  options: { live?: boolean } = {},
+): UseCampaignDashboardReturn {
   const result = useQuery({
     queryKey: CAMPAIGN_DASHBOARD_QUERY_KEY(campaignId),
     queryFn: ({ signal }) => campaignService.getCampaignDashboard(campaignId, signal),
     enabled: Boolean(campaignId),
+    refetchInterval: options.live ? LIVE_REFETCH_MS : false,
   });
 
   return {

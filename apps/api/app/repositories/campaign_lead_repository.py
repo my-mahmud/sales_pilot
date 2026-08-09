@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.campaigns.models import Campaign, CampaignLead, SequenceStep
-from app.models.enums import CampaignLeadStatusEnum
+from app.models.enums import CampaignLeadStatusEnum, CampaignStatusEnum
 
 _DUE_STATUSES = (CampaignLeadStatusEnum.ENROLLED.value, CampaignLeadStatusEnum.IN_PROGRESS.value)
 
@@ -115,22 +115,72 @@ class CampaignLeadRepository:
         though `execute_campaign_step` hasn't actually processed them yet —
         without this, a second scheduler pass starting immediately after this
         one commits would see the same still-due rows and double-dispatch
-        them. See `models/ARCHITECTURE.md` §3."""
+        them. See `models/ARCHITECTURE.md` §3.
+
+        The join onto Campaign is what makes pause/resume lossless: a paused
+        campaign's leads are never claimed, so their `next_action_at` is left
+        untouched and the sequence picks up exactly where it left off when the
+        campaign goes ACTIVE again. (Claiming them and bailing out inside
+        `execute_step` would clear the schedule and strand every lead.)"""
         result = await self.db.execute(
             select(CampaignLead.id)
+            .join(Campaign, Campaign.id == CampaignLead.campaign_id)
             .where(
                 CampaignLead.next_action_at.is_not(None),
                 CampaignLead.next_action_at <= now,
                 CampaignLead.status.in_(_DUE_STATUSES),
+                Campaign.status == CampaignStatusEnum.ACTIVE.value,
+                Campaign.deleted_at.is_(None),
             )
             .order_by(CampaignLead.next_action_at)
             .limit(batch_size)
-            .with_for_update(skip_locked=True)
+            .with_for_update(of=CampaignLead, skip_locked=True)
         )
         ids = [row[0] for row in result.all()]
         if ids:
             await self.db.execute(update(CampaignLead).where(CampaignLead.id.in_(ids)).values(next_action_at=None))
         return ids
+
+    async def list_resumable(self, campaign_id: uuid.UUID) -> list[CampaignLead]:
+        """Enrollments that are non-terminal but have nothing scheduled — the
+        rows `CampaignService.activate()` re-primes. A lead lands here when it
+        was enrolled while the campaign was still a draft, or when a step
+        stalled (no email address, exhausted retries) and an operator fixed
+        the underlying problem."""
+        rows = await self.db.scalars(
+            select(CampaignLead)
+            .options(selectinload(CampaignLead.next_step))
+            .where(
+                CampaignLead.campaign_id == campaign_id,
+                CampaignLead.status.in_(_DUE_STATUSES),
+                CampaignLead.next_action_at.is_(None),
+            )
+        )
+        return list(rows)
+
+    async def next_action_at_for_campaign(self, campaign_id: uuid.UUID) -> datetime | None:
+        """The soonest scheduled action across the campaign — the monitor's
+        "next step fires at" readout."""
+        return await self.db.scalar(
+            select(func.min(CampaignLead.next_action_at)).where(
+                CampaignLead.campaign_id == campaign_id,
+                CampaignLead.status.in_(_DUE_STATUSES),
+                CampaignLead.next_action_at.is_not(None),
+            )
+        )
+
+    async def clear_schedules_for_campaign(self, campaign_id: uuid.UUID) -> int:
+        """Cancellation: strip the fire time from every still-running
+        enrollment so nothing can ever be claimed for this campaign again."""
+        result = await self.db.execute(
+            update(CampaignLead)
+            .where(
+                CampaignLead.campaign_id == campaign_id,
+                CampaignLead.status.in_(_DUE_STATUSES),
+            )
+            .values(next_action_at=None)
+        )
+        return result.rowcount or 0
 
     async def funnel_counts_for_campaigns(self, campaign_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, int]]:
         if not campaign_ids:

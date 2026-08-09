@@ -16,18 +16,39 @@ export const campaignFormSchema = z
     send_end_hour: z.coerce.number().int().min(0).max(23),
     owner_id: z.string().optional().or(z.literal("")),
     requires_approval: z.boolean().default(true),
+    respect_send_window: z.boolean().default(true),
+    // Split date and time-of-day so the picker can offer second precision;
+    // combined and converted to the campaign's timezone on submit.
+    start_date: z.string().optional().or(z.literal("")),
+    start_time: z.string().optional().or(z.literal("")),
+    sender_mailbox_id: z.string().optional().or(z.literal("")),
+    max_retries: z.coerce.number().int().min(0).max(10).default(3),
+    retry_delay_seconds: z.coerce.number().int().min(10).max(86_400).default(300),
   })
   .refine((values) => values.send_end_hour > values.send_start_hour, {
     message: "Send end hour must be after the start hour.",
     path: ["send_end_hour"],
+  })
+  .refine((values) => !values.start_time || Boolean(values.start_date), {
+    message: "Pick a start date for this time.",
+    path: ["start_date"],
+  })
+  // A scheduled start needs a time of day to be exact — a bare date would
+  // silently mean midnight, which is not what someone typing 10:30:45 means.
+  .refine((values) => !values.start_date || Boolean(values.start_time), {
+    message: "Pick a start time (HH:MM:SS).",
+    path: ["start_time"],
   });
 export type CampaignFormValues = z.infer<typeof campaignFormSchema>;
 
 export const sequenceStepFormSchema = z
   .object({
     step_type: z.enum(["email", "wait", "task"]),
+    // The four components add up to this step's wait after the previous one.
     delay_days: z.coerce.number().int().min(0).max(365).default(0),
     delay_hours: z.coerce.number().int().min(0).max(23).default(0),
+    delay_minutes: z.coerce.number().int().min(0).max(59).default(0),
+    delay_seconds: z.coerce.number().int().min(0).max(59).default(0),
     content_source: z.enum(["template", "ai_personalized"]).default("template"),
     email_template_id: z.string().optional().or(z.literal("")),
     subject_override: z.string().trim().max(512).optional().or(z.literal("")),

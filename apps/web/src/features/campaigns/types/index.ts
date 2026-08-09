@@ -44,6 +44,27 @@ export type ContentSource = (typeof CONTENT_SOURCE_CHOICES)[number];
 export const SEND_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
 export type SendDay = (typeof SEND_DAYS)[number];
 
+// Per-(lead, step) execution states. These are the campaign monitor's
+// timeline, not the per-lead funnel — one lead produces one run per step.
+export const CAMPAIGN_STEP_RUN_STATUSES = [
+  "scheduled", "processing", "ai_processing", "email_generated", "sending", "sent",
+  "awaiting_approval", "skipped", "failed", "cancelled",
+] as const;
+export type CampaignStepRunStatus = (typeof CAMPAIGN_STEP_RUN_STATUSES)[number];
+
+export const CAMPAIGN_STEP_RUN_STATUS_LABELS: Record<CampaignStepRunStatus, string> = {
+  scheduled: "Scheduled",
+  processing: "Processing",
+  ai_processing: "AI processing",
+  email_generated: "Email generated",
+  sending: "Sending",
+  sent: "Sent",
+  awaiting_approval: "Awaiting approval",
+  skipped: "Skipped",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
 export interface PaginationMeta {
   page: number;
   page_size: number;
@@ -86,6 +107,12 @@ export interface CampaignResponse {
   send_start_hour: number;
   send_end_hour: number;
   requires_approval: boolean;
+  respect_send_window: boolean;
+  /** UTC ISO instant; render it in `timezone`. */
+  scheduled_start_at: string | null;
+  sender_mailbox_id: string | null;
+  max_retries: number;
+  retry_delay_seconds: number;
   started_at: string | null;
   completed_at: string | null;
   enrolled_count: number;
@@ -94,21 +121,30 @@ export interface CampaignResponse {
   updated_at: string;
 }
 
+// `null` is meaningful on the optional fields, and distinct from omitting
+// them: the update endpoint is a PATCH, so an omitted key keeps the stored
+// value while an explicit null clears it.
 export interface CreateCampaignRequest {
   name: string;
-  description?: string;
-  goal?: string;
-  target_industry?: string;
-  target_company_size?: string;
-  target_job_titles?: string[];
-  value_proposition?: string;
+  description?: string | null;
+  goal?: string | null;
+  target_industry?: string | null;
+  target_company_size?: string | null;
+  target_job_titles?: string[] | null;
+  value_proposition?: string | null;
   daily_send_limit?: number;
   timezone?: string;
   send_days?: string[];
   send_start_hour?: number;
   send_end_hour?: number;
-  owner_id?: string;
+  owner_id?: string | null;
   requires_approval?: boolean;
+  respect_send_window?: boolean;
+  /** ISO-8601 with offset, second precision. */
+  scheduled_start_at?: string | null;
+  sender_mailbox_id?: string | null;
+  max_retries?: number;
+  retry_delay_seconds?: number;
 }
 
 export type UpdateCampaignRequest = Partial<CreateCampaignRequest>;
@@ -145,6 +181,10 @@ export interface SequenceStepResponse {
   step_order: number;
   delay_days: number;
   delay_hours: number;
+  delay_minutes: number;
+  delay_seconds: number;
+  /** The four delay components collapsed, for display. */
+  delay_total_seconds: number;
   email_template_id: string | null;
   email_template: SequenceStepTemplateSummary | null;
   content_source: string;
@@ -177,6 +217,8 @@ export interface CreateSequenceStepRequest {
   step_order: number;
   delay_days?: number;
   delay_hours?: number;
+  delay_minutes?: number;
+  delay_seconds?: number;
   email_template_id?: string;
   content_source?: ContentSource;
   subject_override?: string;
@@ -260,6 +302,8 @@ export interface CampaignLeadsQuery {
 
 // ─── Dashboard ───────────────────────────────────────────────────────────────────
 
+export type CampaignStepRunCounts = Record<CampaignStepRunStatus, number>;
+
 export interface CampaignDashboardResponse {
   campaign_id: string;
   status: string;
@@ -269,4 +313,50 @@ export interface CampaignDashboardResponse {
   open_rate: number;
   reply_rate: number;
   meeting_rate: number;
+  step_runs: CampaignStepRunCounts;
+  scheduled_start_at: string | null;
+  next_action_at: string | null;
+  last_activity_at: string | null;
+  /** True only while a step is mid-flight (processing / AI / sending). */
+  is_running: boolean;
+}
+
+// ─── Monitoring ──────────────────────────────────────────────────────────────────
+
+export interface CampaignStepRunLeadSummary {
+  id: string;
+  full_name: string;
+  email: string | null;
+  company_name: string | null;
+}
+
+export interface CampaignStepRunResponse {
+  id: string;
+  campaign_id: string;
+  campaign_lead_id: string;
+  lead: CampaignStepRunLeadSummary | null;
+  sequence_step_id: string;
+  step_order: number;
+  step_type: string;
+  status: string;
+  scheduled_at: string | null;
+  started_at: string | null;
+  generated_at: string | null;
+  sent_at: string | null;
+  ai_job_id: string | null;
+  ai_status: string | null;
+  email_id: string | null;
+  email_status: string | null;
+  email_subject: string | null;
+  sender_mailbox_id: string | null;
+  retry_count: number;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CampaignActivityQuery {
+  status?: string[];
+  page?: number;
+  page_size?: number;
 }

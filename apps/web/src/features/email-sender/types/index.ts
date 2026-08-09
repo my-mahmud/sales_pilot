@@ -75,3 +75,26 @@ export interface SenderMailboxResponse {
   created_at: string;
   updated_at: string;
 }
+
+// ─── Mailbox Daily Activity ───────────────────────────────────────────────────────
+
+/** `sent_today` / `replied` / `bounced` describe what this mailbox did today;
+ * `scheduled` / `processing` / `pending` / `failed` are the current queue
+ * depth regardless of when those rows were created. */
+export interface MailboxDailyActivityResponse {
+  mailbox_id: string;
+  name: string;
+  email_address: string | null;
+  is_active: boolean;
+  is_default: boolean;
+  sent_today: number;
+  scheduled: number;
+  processing: number;
+  failed: number;
+  pending: number;
+  replied: number;
+  bounced: number;
+  last_activity_at: string | null;
+  daily_limit: number;
+  remaining: number;
+}

@@ -32,6 +32,8 @@ export interface OrganizationResponse {
   id: string;
   name: string;
   slug: string;
+  /** Backend-relative media path — resolve with `getMediaUrl` before use. */
+  logo_url: string | null;
   timezone: string;
   is_active: boolean;
 }

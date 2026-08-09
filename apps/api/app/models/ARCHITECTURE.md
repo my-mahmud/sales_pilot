@@ -67,7 +67,8 @@ and use historical scores to train better scoring models later.
 
 ### 3. CAMPAIGNS DOMAIN
 
-**Tables:** Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead
+**Tables:** Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead,
+CampaignStepRun
 
 **Core decisions:**
 
@@ -82,12 +83,46 @@ and steps to reference shared templates.
 `CampaignLead.next_action_at` is the Celery scheduler's primary query target.
 Every 60 seconds, the scheduler finds rows where `next_action_at <= now` and
 `status = in_progress`. After executing a step, it sets the next `next_action_at`
-based on the next step's `delay_days`.
+based on the next step's configured interval.
 
 **`WITH FOR UPDATE SKIP LOCKED` on the scheduler query.**
 This PostgreSQL feature prevents multiple Celery workers from processing the
 same CampaignLead simultaneously. Worker 1 locks row A; Worker 2 skips it
 and takes row B instead. No distributed lock manager needed.
+
+The claim query also joins Campaign and requires `status = active`. That
+join is what makes pause/resume lossless: a paused campaign's leads are
+never claimed, so their `next_action_at` survives untouched and the sequence
+resumes exactly where it stopped. (Claiming them and bailing out inside the
+worker would clear the schedule and strand every lead.)
+
+**CampaignStepRun: exactly-once execution and the monitor's timeline.**
+One row per (CampaignLead, SequenceStep), uniquely constrained. It is both
+the durable job state the scheduler claims under a row lock — so a
+redelivered Celery message, an overlapping beat tick, or a worker killed
+mid-step can never send the same step twice — and the campaign monitor's
+data source. It exists separately from Email because an Email row only
+exists once generation succeeded: a step that died during research still
+needs its retry count, error, and AI job reference stored somewhere, and the
+monitor renders four distinct instants (scheduled / started / generated /
+sent) where Email carries only the last.
+
+**Autonomous mode is a Campaign-level configuration, not a separate engine.**
+`requires_approval=False` removes the human gate; `respect_send_window=False`
+disables business-hours roll-forward so minute-scale intervals fire on time;
+`scheduled_start_at` sets an exact second-precision launch instant, stored
+UTC and interpreted against `Campaign.timezone` at the API boundary;
+`max_retries`/`retry_delay_seconds` define what happens when a step's AI
+generation or send fails. Both modes run through the same
+`CampaignSchedulerService.execute_step`, so they can never drift apart. A
+step whose retries are exhausted is abandoned and the lead advances — one
+bad lead never stalls a campaign.
+
+**SequenceStep delay is four additive columns.**
+`delay_days + delay_hours + delay_minutes + delay_seconds`. Split rather than
+stored as a single seconds count so the builder UI round-trips "2 days
+3 hours" without unit-guessing, and so pre-existing day/hour-only steps keep
+working untouched.
 
 **EmailTemplate decoupled from SequenceStep.**
 Templates are reusable assets. A step references a template but can also
@@ -258,7 +293,11 @@ Campaign (1) ──────────── (N) Sequence
 Sequence (1) ──────────── (N) SequenceStep
 SequenceStep (N) ─────── (0..1) EmailTemplate
 Campaign (1) ──────────── (N) CampaignLead  [enrollment]
+Campaign (1) ────────── (0..1) Integration    [sender_mailbox, integration_type=smtp]
 CampaignLead (1) ─────── (N) Email
+CampaignLead (1) ─────── (N) CampaignStepRun  [one per step, uniquely constrained]
+CampaignStepRun (N) ─── (0..1) Email
+CampaignStepRun (N) ─── (0..1) AIJob
 
 Email (1) ─────────────── (N) EmailEvent    [append-only]
 Lead (1) ───────────────── (N) Conversation

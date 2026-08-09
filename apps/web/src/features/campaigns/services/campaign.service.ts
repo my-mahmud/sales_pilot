@@ -3,10 +3,12 @@ import type { ApiResponse } from "@/types/api";
 import type {
   BulkEnrollRequest,
   BulkEnrollResponse,
+  CampaignActivityQuery,
   CampaignDashboardResponse,
   CampaignLeadResponse,
   CampaignLeadsQuery,
   CampaignResponse,
+  CampaignStepRunResponse,
   CampaignsQuery,
   CreateCampaignRequest,
   CreateSequenceRequest,
@@ -63,6 +65,18 @@ export async function activateCampaign(campaignId: string): Promise<CampaignResp
 export async function pauseCampaign(campaignId: string): Promise<CampaignResponse> {
   const { data } = await apiClient.post<ApiResponse<CampaignResponse>>(`/campaigns/${campaignId}/pause`);
   if (!data.data) throw new Error("Campaign pause failed.");
+  return data.data;
+}
+
+export async function resumeCampaign(campaignId: string): Promise<CampaignResponse> {
+  const { data } = await apiClient.post<ApiResponse<CampaignResponse>>(`/campaigns/${campaignId}/resume`);
+  if (!data.data) throw new Error("Campaign resume failed.");
+  return data.data;
+}
+
+export async function cancelCampaign(campaignId: string): Promise<CampaignResponse> {
+  const { data } = await apiClient.post<ApiResponse<CampaignResponse>>(`/campaigns/${campaignId}/cancel`);
+  if (!data.data) throw new Error("Campaign cancel failed.");
   return data.data;
 }
 
@@ -208,6 +222,31 @@ export async function getCampaignDashboard(
   return data.data;
 }
 
+// ─── Monitoring ──────────────────────────────────────────────────────────────────
+
+export async function getCampaignActivity(
+  campaignId: string,
+  query: CampaignActivityQuery = {},
+  signal?: AbortSignal,
+): Promise<{ runs: CampaignStepRunResponse[]; meta: PaginationMeta }> {
+  const { data } = await apiClient.get<ApiResponse<CampaignStepRunResponse[]>>(
+    `/campaigns/${campaignId}/activity`,
+    { params: query, signal },
+  );
+  return {
+    runs: data.data ?? [],
+    meta: (data.meta as unknown as PaginationMeta) ?? { page: 1, page_size: 50, total: 0 },
+  };
+}
+
+export async function retryCampaignStepRun(runId: string): Promise<CampaignStepRunResponse> {
+  const { data } = await apiClient.post<ApiResponse<CampaignStepRunResponse>>(
+    `/campaign-step-runs/${runId}/retry`,
+  );
+  if (!data.data) throw new Error("Retry failed.");
+  return data.data;
+}
+
 export const campaignService = {
   getCampaigns,
   getCampaign,
@@ -216,7 +255,11 @@ export const campaignService = {
   deleteCampaign,
   activateCampaign,
   pauseCampaign,
+  resumeCampaign,
+  cancelCampaign,
   archiveCampaign,
+  getCampaignActivity,
+  retryCampaignStepRun,
   getCampaignSequences,
   createCampaignSequence,
   updateSequence,

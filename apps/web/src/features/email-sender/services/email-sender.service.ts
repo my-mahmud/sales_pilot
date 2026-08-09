@@ -4,6 +4,7 @@ import type {
   CreateSenderMailboxRequest,
   EmailSenderConnectRequest,
   EmailSenderStatusResponse,
+  MailboxDailyActivityResponse,
   SenderMailboxResponse,
   TestSmtpConnectionRequest,
   UpdateSenderMailboxRequest,
@@ -66,11 +67,20 @@ export async function setDefaultSenderMailbox(mailboxId: string): Promise<Sender
   return data.data;
 }
 
+export async function getMailboxDailyActivity(signal?: AbortSignal): Promise<MailboxDailyActivityResponse[]> {
+  const { data } = await apiClient.get<ApiResponse<MailboxDailyActivityResponse[]>>(
+    "/settings/email-sender/mailboxes/activity",
+    { signal },
+  );
+  return data.data ?? [];
+}
+
 export const emailSenderService = {
   getEmailSenderSettings,
   connectEmailSender,
   disconnectEmailSender,
   getSenderMailboxes,
+  getMailboxDailyActivity,
   testSmtpConnection,
   createSenderMailbox,
   updateSenderMailbox,

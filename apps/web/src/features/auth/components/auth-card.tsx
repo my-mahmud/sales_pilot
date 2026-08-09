@@ -28,7 +28,7 @@ export function AuthCard({ title, description, children, footer }: AuthCardProps
 
         <div className="flex flex-col justify-center gap-6 p-8 sm:p-10">
           <Link href="/" className="self-start">
-            <Logo size="sm" />
+            <Logo size="lg" />
           </Link>
           <div className="flex flex-col gap-1">
             <p className="text-body-sm font-medium text-muted-foreground">Hello!</p>

@@ -14,6 +14,7 @@ from app.schemas.email_sending import (
     CreateSenderMailboxRequest,
     EmailSenderConnectRequest,
     EmailSenderStatusResponse,
+    MailboxDailyActivityResponse,
     SenderMailboxResponse,
     TestSmtpConnectionRequest,
     UpdateSenderMailboxRequest,
@@ -78,6 +79,17 @@ async def test_sender_mailbox_connection(
         encryption_type=payload.encryption_type,
     )
     return ApiResponse(message="Connection succeeded.")
+
+
+@router.get("/mailboxes/activity", response_model=ApiResponse[list[MailboxDailyActivityResponse]])
+async def get_mailbox_daily_activity(
+    user: User = Depends(require_permission("campaigns", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[MailboxDailyActivityResponse]]:
+    """Mailbox Daily Activity: today's send/queue/engagement counters and the
+    remaining daily allowance for each connected mailbox."""
+    activity = await EmailSenderSettingsService(db).daily_activity(user.organization_id)
+    return ApiResponse(data=[MailboxDailyActivityResponse(**row) for row in activity])
 
 
 @router.get("/mailboxes", response_model=ApiResponse[list[SenderMailboxResponse]])

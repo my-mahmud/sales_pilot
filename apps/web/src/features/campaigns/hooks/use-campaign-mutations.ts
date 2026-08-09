@@ -66,19 +66,27 @@ export interface UseCampaignStatusControlReturn {
   isActivating: boolean;
   pauseCampaign: (campaignId: string) => Promise<CampaignResponse>;
   isPausing: boolean;
+  resumeCampaign: (campaignId: string) => Promise<CampaignResponse>;
+  isResuming: boolean;
+  cancelCampaign: (campaignId: string) => Promise<CampaignResponse>;
+  isCancelling: boolean;
   archiveCampaign: (campaignId: string) => Promise<CampaignResponse>;
   isArchiving: boolean;
 }
 
 /** Draft -> active -> paused -> completed -> archived — every transition here
  * goes through a dedicated status-control endpoint (never PATCH), mirroring
- * the backend's explicit `activate`/`pause`/`archive` service methods. */
+ * the backend's explicit `activate`/`pause`/`resume`/`cancel`/`archive`
+ * service methods. Any of them can change what the scheduler is doing, so
+ * they all invalidate the dashboard and activity feed too. */
 export function useCampaignStatusControl(): UseCampaignStatusControlReturn {
   const queryClient = useQueryClient();
 
   function onSettled(campaign: CampaignResponse, message: string): void {
     queryClient.setQueryData(CAMPAIGN_QUERY_KEY(campaign.id), campaign);
     void queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] });
+    void queryClient.invalidateQueries({ queryKey: ["campaigns", "dashboard", campaign.id] });
+    void queryClient.invalidateQueries({ queryKey: ["campaigns", "activity", campaign.id] });
     toast.success(message);
   }
 
@@ -94,6 +102,18 @@ export function useCampaignStatusControl(): UseCampaignStatusControlReturn {
     onError: (error) => toast.error(normalizeApiError(error).message),
   });
 
+  const resumeMutation = useMutation({
+    mutationFn: (campaignId: string) => campaignService.resumeCampaign(campaignId),
+    onSuccess: (campaign) => onSettled(campaign, "Campaign resumed."),
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (campaignId: string) => campaignService.cancelCampaign(campaignId),
+    onSuccess: (campaign) => onSettled(campaign, "Campaign cancelled."),
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+
   const archiveMutation = useMutation({
     mutationFn: (campaignId: string) => campaignService.archiveCampaign(campaignId),
     onSuccess: (campaign) => onSettled(campaign, "Campaign archived."),
@@ -105,6 +125,10 @@ export function useCampaignStatusControl(): UseCampaignStatusControlReturn {
     isActivating: activateMutation.isPending,
     pauseCampaign: (campaignId) => pauseMutation.mutateAsync(campaignId),
     isPausing: pauseMutation.isPending,
+    resumeCampaign: (campaignId) => resumeMutation.mutateAsync(campaignId),
+    isResuming: resumeMutation.isPending,
+    cancelCampaign: (campaignId) => cancelMutation.mutateAsync(campaignId),
+    isCancelling: cancelMutation.isPending,
     archiveCampaign: (campaignId) => archiveMutation.mutateAsync(campaignId),
     isArchiving: archiveMutation.isPending,
   };

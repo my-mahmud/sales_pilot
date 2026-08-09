@@ -19,7 +19,7 @@ from app.models.crm.models import (  # noqa: F401
     Company, Contact, Lead, LeadScore, Tag, LeadTag, Note, Activity, Attachment,
 )
 from app.models.campaigns.models import (  # noqa: F401
-    Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead,
+    Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
 )
 from app.models.communication.models import (  # noqa: F401
     Email, EmailEvent, Conversation, Message, Meeting, CalendarEvent,

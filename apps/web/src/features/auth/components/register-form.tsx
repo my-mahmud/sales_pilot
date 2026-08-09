@@ -85,7 +85,7 @@ export function RegisterForm({ onSuccess }: RegisterFormProps): React.ReactEleme
               <FormItem>
                 <FormLabel required>First name</FormLabel>
                 <FormControl>
-                  <Input autoComplete="given-name" {...field} />
+                  <Input autoComplete="given-name" placeholder="John" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>
@@ -98,7 +98,7 @@ export function RegisterForm({ onSuccess }: RegisterFormProps): React.ReactEleme
               <FormItem>
                 <FormLabel required>Last name</FormLabel>
                 <FormControl>
-                  <Input autoComplete="family-name" {...field} />
+                  <Input autoComplete="family-name" placeholder="Doe" {...field} />
                 </FormControl>
                 <FormMessage />
               </FormItem>

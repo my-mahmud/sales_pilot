@@ -20,16 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_permission, require_plan_limit
 from app.database.session import get_db
-from app.exceptions.errors import NotFoundError
+from app.exceptions.errors import NotFoundError, ValidationError
 from app.models.identity.models import Organization, User
 from app.repositories.campaign_lead_repository import CampaignLeadRepository
 from app.repositories.campaign_repository import CampaignRepository
+from app.repositories.campaign_step_run_repository import CampaignStepRunRepository
 from app.repositories.email_repository import EmailRepository
 from app.schemas.campaign_serializers import (
     serialize_campaign,
     serialize_campaign_lead,
     serialize_sequence,
     serialize_sequence_step,
+    serialize_step_run,
+    step_run_counts,
 )
 from app.schemas.campaigns import (
     BulkEnrollRequest,
@@ -39,6 +42,7 @@ from app.schemas.campaigns import (
     CampaignFunnelCounts,
     CampaignLeadResponse,
     CampaignResponse,
+    CampaignStepRunResponse,
     CampaignUpdateRequest,
     EnrollByFilterRequest,
     EnrollLeadRequest,
@@ -50,6 +54,7 @@ from app.schemas.campaigns import (
     SequenceUpdateRequest,
 )
 from app.schemas.common import ApiResponse
+from app.services.campaigns.campaign_scheduler_service import CampaignSchedulerService
 from app.services.campaigns.campaign_service import CampaignService
 from app.services.campaigns.enrollment_service import EnrollmentService
 from app.services.campaigns.sequence_service import SequenceService
@@ -58,6 +63,7 @@ campaigns_router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 sequences_router = APIRouter(prefix="/sequences", tags=["campaigns"])
 sequence_steps_router = APIRouter(prefix="/sequence-steps", tags=["campaigns"])
 campaign_leads_router = APIRouter(prefix="/campaign-leads", tags=["campaigns"])
+campaign_step_runs_router = APIRouter(prefix="/campaign-step-runs", tags=["campaigns"])
 
 
 # ─── Campaigns: list / create ────────────────────────────────────────────────────
@@ -157,6 +163,33 @@ async def pause_campaign(
     campaign = await service.require_campaign(campaign_id, user.organization_id)
     campaign = await service.pause(campaign, actor=user)
     return ApiResponse(data=serialize_campaign(campaign), message="Campaign paused.")
+
+
+@campaigns_router.post("/{campaign_id}/resume", response_model=ApiResponse[CampaignResponse])
+async def resume_campaign(
+    campaign_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CampaignResponse]:
+    """Resume a paused campaign. Same code path as activation — every lead
+    kept its `next_action_at` while paused, and any lead that had none gets
+    re-primed, so a resumed campaign picks up exactly where it stopped."""
+    service = CampaignService(db)
+    campaign = await service.require_campaign(campaign_id, user.organization_id)
+    campaign = await service.activate(campaign, actor=user)
+    return ApiResponse(data=serialize_campaign(campaign), message="Campaign resumed.")
+
+
+@campaigns_router.post("/{campaign_id}/cancel", response_model=ApiResponse[CampaignResponse])
+async def cancel_campaign(
+    campaign_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CampaignResponse]:
+    service = CampaignService(db)
+    campaign = await service.require_campaign(campaign_id, user.organization_id)
+    campaign = await service.cancel(campaign, actor=user)
+    return ApiResponse(data=serialize_campaign(campaign), message="Campaign cancelled.")
 
 
 @campaigns_router.post("/{campaign_id}/archive", response_model=ApiResponse[CampaignResponse])
@@ -280,12 +313,47 @@ async def get_campaign_dashboard(
     reply_rate = (funnel.replied / total_enrolled * 100) if total_enrolled else 0.0
     meeting_rate = (funnel.meeting_booked / total_enrolled * 100) if total_enrolled else 0.0
 
+    runs = CampaignStepRunRepository(db)
+    run_counts = step_run_counts(await runs.status_counts(campaign_id))
+    next_action_at = await CampaignLeadRepository(db).next_action_at_for_campaign(campaign_id)
+
     return ApiResponse(
         data=CampaignDashboardResponse(
             campaign_id=str(campaign.id), status=campaign.status, funnel=funnel,
             total_enrolled=total_enrolled, emails_sent=emails_sent,
             open_rate=round(open_rate, 1), reply_rate=round(reply_rate, 1), meeting_rate=round(meeting_rate, 1),
+            step_runs=run_counts,
+            scheduled_start_at=campaign.scheduled_start_at,
+            next_action_at=next_action_at,
+            last_activity_at=await runs.last_activity_at(campaign_id),
+            # "Running" means work is actually in flight right now, which is
+            # narrower than status == active: an active campaign whose next
+            # step is three days out is scheduled, not running.
+            is_running=bool(
+                run_counts.processing or run_counts.ai_processing or run_counts.sending
+            ),
         )
+    )
+
+
+@campaigns_router.get("/{campaign_id}/activity", response_model=ApiResponse[list[CampaignStepRunResponse]])
+async def get_campaign_activity(
+    campaign_id: uuid.UUID,
+    status_filter: list[str] | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    user: User = Depends(require_permission("campaigns", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[CampaignStepRunResponse]]:
+    """The campaign monitor's feed: every (lead, sequence step) execution with
+    its scheduled/processing/sent instants, AI status, retry count and error."""
+    await CampaignService(db).require_campaign(campaign_id, user.organization_id)
+    runs, total = await CampaignStepRunRepository(db).list_for_campaign(
+        campaign_id, user.organization_id, status=status_filter, page=page, page_size=page_size
+    )
+    return ApiResponse(
+        data=[serialize_step_run(run) for run in runs],
+        meta={"page": page, "page_size": page_size, "total": total},
     )
 
 
@@ -397,3 +465,27 @@ async def get_campaign_lead(
     if campaign_lead is None:
         raise NotFoundError("Enrollment not found.")
     return ApiResponse(data=serialize_campaign_lead(campaign_lead))
+
+
+# ─── Campaign step runs ──────────────────────────────────────────────────────────
+
+
+@campaign_step_runs_router.post("/{run_id}/retry", response_model=ApiResponse[CampaignStepRunResponse])
+async def retry_campaign_step_run(
+    run_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CampaignStepRunResponse]:
+    """Re-arm a step whose automatic retries were exhausted. The run goes back
+    to SCHEDULED and the enrollment is pointed at that step again, so the
+    ordinary beat -> claim -> execute path runs it — no separate retry
+    pipeline to keep in sync."""
+    repo = CampaignStepRunRepository(db)
+    run = await repo.get_by_id(run_id, user.organization_id)
+    if run is None:
+        raise NotFoundError("Step run not found.")
+    if run.status not in ("failed", "cancelled"):
+        raise ValidationError("Only a failed or cancelled step can be retried.")
+    run = await CampaignSchedulerService(db).retry_step_run(run)
+    refreshed = await repo.get_by_id(run.id, user.organization_id)
+    return ApiResponse(data=serialize_step_run(refreshed or run), message="Step queued for retry.")

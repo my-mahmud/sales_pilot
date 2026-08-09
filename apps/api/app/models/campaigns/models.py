@@ -28,14 +28,14 @@ from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
     Boolean, DateTime, ForeignKey, Index, Integer,
-    String, Text, UniqueConstraint, func,
+    String, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import BaseModel
 from app.models.enums import (
-    CampaignLeadStatusEnum, CampaignStatusEnum,
+    CampaignLeadStatusEnum, CampaignStatusEnum, CampaignStepRunStatusEnum,
     EmailTemplateTypeEnum, EmailToneEnum, SequenceStepTypeEnum,
 )
 
@@ -89,6 +89,34 @@ class Campaign(BaseModel):
     send_end_hour: Mapped[int] = mapped_column(
         Integer, default=17,
         comment="End hour in local timezone (0-23)"
+    )
+    # `server_default` mirrors the migration exactly (and is what backfills
+    # pre-existing rows), so autogenerate sees no drift between the two.
+    respect_send_window: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False,
+        comment="False for a precisely-timed autonomous campaign: send_days/send_start_hour/"
+        "send_end_hour are ignored so a step scheduled at 22:41:07 fires at 22:41:07 instead "
+        "of being rolled forward to the next business-hours slot."
+    )
+    scheduled_start_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="Exact campaign start instant (second precision), stored UTC. Supplied by the "
+        "user as a wall-clock date/time in `timezone` and converted at the API boundary. "
+        "Activation primes every enrolled lead's first step to fire at this instant."
+    )
+    sender_mailbox_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="SET NULL"), nullable=True,
+        comment="Sender mailbox (Integration, integration_type='smtp') every email in this "
+        "campaign is sent through. NULL falls back to the organization's default mailbox."
+    )
+    max_retries: Mapped[int] = mapped_column(
+        Integer, default=3, server_default=text("3"), nullable=False,
+        comment="Retry policy: how many times a failed AI generation / send attempt for a single "
+        "step is retried before the step is abandoned and the sequence moves on."
+    )
+    retry_delay_seconds: Mapped[int] = mapped_column(
+        Integer, default=300, server_default=text("300"), nullable=False,
+        comment="Base backoff between retries of a failed step (exponential per attempt)."
     )
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -170,6 +198,16 @@ class SequenceStep(BaseModel):
         comment="Days after previous step before this step executes"
     )
     delay_hours: Mapped[int] = mapped_column(Integer, default=0)
+    delay_minutes: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False,
+        comment="Minutes component of this step's configurable interval, added to "
+        "delay_days/delay_hours/delay_seconds."
+    )
+    delay_seconds: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False,
+        comment="Seconds component of this step's configurable interval — makes minute-scale "
+        "autonomous sequences (e.g. 'step 2 fires 2m30s after step 1') expressible."
+    )
     subject_override: Mapped[Optional[str]] = mapped_column(
         String(512), nullable=True,
         comment="Override the template subject for this step"
@@ -301,6 +339,15 @@ class CampaignLead(BaseModel):
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     opted_out_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_processed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="When the scheduler last picked this enrollment up — powers the campaign "
+        "monitor's 'is anything actually happening' read without joining step runs."
+    )
+    last_error: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True,
+        comment="Most recent failure reason for this enrollment (cleared on the next success)."
+    )
 
     # Relationships
     campaign: Mapped["Campaign"] = relationship("Campaign", back_populates="campaign_leads")
@@ -310,9 +357,108 @@ class CampaignLead(BaseModel):
         "SequenceStep", foreign_keys=[next_step_id]
     )
     emails: Mapped[List["Email"]] = relationship("Email", back_populates="campaign_lead")
+    step_runs: Mapped[List["CampaignStepRun"]] = relationship(
+        "CampaignStepRun", back_populates="campaign_lead", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         UniqueConstraint("campaign_id", "lead_id", name="uq_campaign_lead"),
         Index("ix_campaign_leads_next_action", "next_action_at", "status"),
         Index("ix_campaign_leads_org", "organization_id"),
+    )
+
+
+class CampaignStepRun(BaseModel):
+    """
+    One execution record per (CampaignLead, SequenceStep) — the persistent job
+    state behind the autonomous campaign engine.
+
+    Why this table exists rather than deriving everything from Email rows:
+
+    1. **Exactly-once per step.** `uq_campaign_step_run` (campaign_lead_id,
+       sequence_step_id) is the hard database guarantee that a given lead can
+       never receive the same sequence step twice, no matter how the step got
+       dispatched (a redelivered Celery message, two beat instances racing, a
+       worker killed after sending but before advancing). The scheduler claims
+       a run by moving it out of SCHEDULED under a row lock; a second claimant
+       sees a non-claimable state and no-ops.
+
+    2. **Failures need a home.** An Email row only exists once generation
+       succeeded. A step that died during research/generation has no Email —
+       but still needs its retry count, error message, and AI job reference
+       stored somewhere durable so the monitor can show it and an operator can
+       retry it.
+
+    3. **The monitor's timeline.** scheduled_at / started_at / generated_at /
+       sent_at are four distinct instants the campaign dashboard renders as
+       "scheduled -> processing -> generated -> sent"; Email only carries the
+       last of them.
+    """
+
+    __tablename__ = "campaign_step_runs"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("campaigns.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    campaign_lead_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("campaign_leads.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    lead_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("leads.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    sequence_step_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sequence_steps.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    step_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    step_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    status: Mapped[CampaignStepRunStatusEnum] = mapped_column(
+        String(30), default=CampaignStepRunStatusEnum.SCHEDULED,
+        server_default=CampaignStepRunStatusEnum.SCHEDULED.value, nullable=False, index=True
+    )
+
+    # Timeline — every instant the monitor renders as a distinct column.
+    scheduled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="Actual processing start time"
+    )
+    generated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True, comment="When AI generation produced sendable content"
+    )
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # AI + email links
+    ai_job_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ai_jobs.id", ondelete="SET NULL"), nullable=True
+    )
+    ai_status: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="Mirror of the AIJob status at the time this step ran"
+    )
+    email_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("emails.id", ondelete="SET NULL"), nullable=True
+    )
+    sender_mailbox_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="SET NULL"), nullable=True
+    )
+
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # Relationships
+    campaign_lead: Mapped["CampaignLead"] = relationship("CampaignLead", back_populates="step_runs")
+    lead: Mapped["Lead"] = relationship("Lead")
+    sequence_step: Mapped["SequenceStep"] = relationship("SequenceStep")
+    email: Mapped[Optional["Email"]] = relationship("Email")
+
+    __table_args__ = (
+        UniqueConstraint("campaign_lead_id", "sequence_step_id", name="uq_campaign_step_run"),
+        Index("ix_campaign_step_runs_campaign_status", "campaign_id", "status"),
+        Index("ix_campaign_step_runs_org_created", "organization_id", "created_at"),
     )

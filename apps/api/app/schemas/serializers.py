@@ -46,6 +46,7 @@ def serialize_organization(organization: Organization) -> OrganizationResponse:
         id=str(organization.id),
         name=organization.name,
         slug=organization.slug,
+        logo_url=organization.logo_url,
         timezone=organization.timezone,
         is_active=organization.is_active,
     )

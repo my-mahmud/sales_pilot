@@ -9,11 +9,13 @@ import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog"
 import { ErrorState } from "@/components/ui/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Archive, Clock3, Pause, Pencil, Play, Rocket, Users } from "@/icons";
+import { Archive, Clock3, Mail, Pause, Pencil, Play, Rocket, Users, XCircle } from "@/icons";
+import { formatInTimeZone } from "@/lib/timezone";
 import { getInitials } from "@/lib/utils";
 import { Avatar } from "@/components/ui/avatar";
 import { useCampaign } from "../hooks/use-campaign";
 import { useCampaignStatusControl, useDeleteCampaign } from "../hooks/use-campaign-mutations";
+import { CampaignActivityMonitor } from "./campaign-activity-monitor";
 import { CampaignDashboardPanel } from "./campaign-dashboard-panel";
 import { CampaignFormDrawer } from "./campaign-form-drawer";
 import { CampaignLeadsTable } from "./campaign-leads-table";
@@ -27,12 +29,23 @@ export interface CampaignDetailContentProps {
 export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps): React.ReactElement {
   const router = useRouter();
   const { campaign, isLoading, isError, errorMessage, refetch } = useCampaign(campaignId);
-  const { activateCampaign, pauseCampaign, archiveCampaign, isActivating, isPausing, isArchiving } =
-    useCampaignStatusControl();
+  const {
+    activateCampaign,
+    pauseCampaign,
+    resumeCampaign,
+    cancelCampaign,
+    archiveCampaign,
+    isActivating,
+    isPausing,
+    isResuming,
+    isCancelling,
+    isArchiving,
+  } = useCampaignStatusControl();
   const { deleteCampaign, isDeleting } = useDeleteCampaign();
   const [isEditOpen, setIsEditOpen] = useState(false);
   const deleteConfirm = useConfirmDialog();
   const archiveConfirm = useConfirmDialog();
+  const cancelConfirm = useConfirmDialog();
 
   if (isLoading) {
     return (
@@ -57,6 +70,15 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
     archiveConfirm.close();
   }
 
+  async function handleCancel(): Promise<void> {
+    await cancelCampaign(campaignId);
+    cancelConfirm.close();
+  }
+
+  // Only poll while something can still change — a completed or archived
+  // campaign's numbers are final, so polling it is pure noise.
+  const isLive = campaign.status === "active" || campaign.status === "paused";
+
   return (
     <div className="flex flex-col gap-6">
       <Card>
@@ -80,6 +102,18 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
                   <Clock3 className="size-3.5" />
                   {campaign.requires_approval ? "Approval required" : "Full automation"}
                 </span>
+                {campaign.scheduled_start_at && (
+                  <span className="flex items-center gap-1">
+                    <Play className="size-3.5" />
+                    Starts {formatInTimeZone(campaign.scheduled_start_at, campaign.timezone)} ({campaign.timezone})
+                  </span>
+                )}
+                {campaign.sender_mailbox_id && (
+                  <span className="flex items-center gap-1">
+                    <Mail className="size-3.5" />
+                    Dedicated mailbox
+                  </span>
+                )}
                 {campaign.owner && (
                   <span className="flex items-center gap-1.5">
                     <Avatar size="xs" fallback={getInitials(campaign.owner.full_name)} />
@@ -89,8 +123,8 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            {(campaign.status === "draft" || campaign.status === "paused") && (
+          <div className="flex flex-wrap items-center gap-2">
+            {campaign.status === "draft" && (
               <Button
                 variant="outline"
                 size="sm"
@@ -101,10 +135,27 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
                 Activate
               </Button>
             )}
+            {campaign.status === "paused" && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void resumeCampaign(campaignId)}
+                isLoading={isResuming}
+              >
+                <Play className="size-4" />
+                Resume
+              </Button>
+            )}
             {campaign.status === "active" && (
               <Button variant="outline" size="sm" onClick={() => void pauseCampaign(campaignId)} isLoading={isPausing}>
                 <Pause className="size-4" />
                 Pause
+              </Button>
+            )}
+            {(campaign.status === "active" || campaign.status === "paused" || campaign.status === "draft") && (
+              <Button variant="outline" size="sm" onClick={cancelConfirm.open} isLoading={isCancelling}>
+                <XCircle className="size-4" />
+                Cancel
               </Button>
             )}
             <Button variant="outline" size="sm" onClick={() => setIsEditOpen(true)}>
@@ -126,6 +177,7 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="sequence">Sequence Builder</TabsTrigger>
           <TabsTrigger value="leads">Leads ({campaign.enrolled_count})</TabsTrigger>
+          <TabsTrigger value="activity">Activity</TabsTrigger>
           <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
         </TabsList>
 
@@ -243,8 +295,12 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
           <CampaignLeadsTable campaignId={campaignId} />
         </TabsContent>
 
+        <TabsContent value="activity">
+          <CampaignActivityMonitor campaignId={campaignId} timezone={campaign.timezone} live={isLive} />
+        </TabsContent>
+
         <TabsContent value="dashboard">
-          <CampaignDashboardPanel campaignId={campaignId} />
+          <CampaignDashboardPanel campaignId={campaignId} timezone={campaign.timezone} live={isLive} />
         </TabsContent>
       </Tabs>
 
@@ -266,6 +322,15 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
         confirmLabel="Archive campaign"
         isConfirming={isArchiving}
         onConfirm={handleArchive}
+      />
+      <ConfirmDialog
+        open={cancelConfirm.isOpen}
+        onOpenChange={cancelConfirm.onOpenChange}
+        title="Cancel this campaign?"
+        description="Every scheduled and in-flight step is cancelled and no further emails are sent. Unlike pausing, this cannot be resumed."
+        confirmLabel="Cancel campaign"
+        isConfirming={isCancelling}
+        onConfirm={handleCancel}
       />
     </div>
   );

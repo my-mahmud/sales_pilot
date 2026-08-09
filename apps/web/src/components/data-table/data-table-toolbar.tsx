@@ -36,27 +36,21 @@ export function DataTableToolbar<TData>({
   const selectedCount = table.getFilteredSelectedRowModel().rows.length;
 
   return (
-    <div className="flex flex-col gap-3 border-b border-border p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex flex-1 flex-wrap items-center gap-2">
-        <SearchInput
-          value={searchValue}
-          onChange={(event) => onSearchChange(event.target.value)}
-          onClear={() => onSearchChange("")}
-          placeholder={searchPlaceholder}
-          className="max-w-xs"
-        />
-        {filters}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {selectedCount > 0 && bulkActions && (
-          <div className="flex items-center gap-2 rounded-md bg-accent px-3 py-1.5 text-body-sm font-medium text-accent-foreground">
-            {selectedCount} selected
-            {bulkActions}
-          </div>
-        )}
+    <div className="flex flex-col gap-3 border-b border-border p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <SearchInput
+            value={searchValue}
+            onChange={(event) => onSearchChange(event.target.value)}
+            onClear={() => onSearchChange("")}
+            placeholder={searchPlaceholder}
+            wrapperClassName="w-full min-w-0 sm:w-64"
+          />
+          {filters}
+        </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" className="shrink-0 self-start sm:self-auto">
               <Columns3 className="size-4" />
               View
             </Button>
@@ -80,6 +74,20 @@ export function DataTableToolbar<TData>({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {selectedCount > 0 && bulkActions && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md bg-accent px-3 py-2 text-body-sm font-medium text-accent-foreground">
+          <span className="shrink-0">{selectedCount} selected</span>
+          {bulkActions}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="shrink-0 sm:ml-auto"
+            onClick={() => table.resetRowSelection()}
+          >
+            Clear
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

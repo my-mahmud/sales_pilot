@@ -99,6 +99,7 @@ export {
   VideoOff,
 
   // Business/data
+  Activity,
   BarChart3,
   LineChart,
   PieChart,

@@ -14,10 +14,12 @@ import {
 } from "@/components/ui/dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useEmailTemplates } from "@/features/email-templates/hooks/use-email-templates";
 import { applyServerErrors } from "@/lib/api/apply-server-errors";
+import { formatDuration } from "@/lib/timezone";
 import { useCreateSequenceStep, useUpdateSequenceStep } from "../hooks/use-sequence-mutations";
 import { sequenceStepFormSchema, type SequenceStepFormValues } from "../schemas";
 import { STEP_TYPE_LABELS, SUPPORTED_STEP_TYPES, type SequenceStepResponse } from "../types";
@@ -38,6 +40,8 @@ function toFormValues(step?: SequenceStepResponse): SequenceStepFormValues {
     step_type: (step?.step_type as SequenceStepFormValues["step_type"]) ?? "email",
     delay_days: step?.delay_days ?? 0,
     delay_hours: step?.delay_hours ?? 0,
+    delay_minutes: step?.delay_minutes ?? 0,
+    delay_seconds: step?.delay_seconds ?? 0,
     content_source: (step?.content_source as SequenceStepFormValues["content_source"]) ?? "template",
     email_template_id: step?.email_template_id ?? "",
     subject_override: step?.subject_override ?? "",
@@ -79,6 +83,18 @@ export function SequenceStepFormDialog({
 
   const stepType = form.watch("step_type");
   const contentSource = form.watch("content_source");
+  const [delayDays, delayHours, delayMinutes, delaySeconds] = form.watch([
+    "delay_days",
+    "delay_hours",
+    "delay_minutes",
+    "delay_seconds",
+  ]);
+  const delayTotalSeconds =
+    Number(delayDays || 0) * 86_400 +
+    Number(delayHours || 0) * 3_600 +
+    Number(delayMinutes || 0) * 60 +
+    Number(delaySeconds || 0);
+  const isSubHourDelay = delayTotalSeconds > 0 && delayTotalSeconds < 3_600;
 
   async function onSubmit(values: SequenceStepFormValues): Promise<void> {
     const condition = values.skip_if ? { skip_if: values.skip_if } : undefined;
@@ -86,6 +102,8 @@ export function SequenceStepFormDialog({
       step_type: values.step_type,
       delay_days: values.delay_days,
       delay_hours: values.delay_hours,
+      delay_minutes: values.delay_minutes,
+      delay_seconds: values.delay_seconds,
       content_source: values.step_type === "email" ? values.content_source : undefined,
       email_template_id:
         values.step_type === "email" && values.content_source === "template" ? values.email_template_id || undefined : undefined,
@@ -142,33 +160,76 @@ export function SequenceStepFormDialog({
               )}
             />
 
-            <div className="grid grid-cols-2 gap-4">
-              <FormField
-                control={form.control}
-                name="delay_days"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Delay (days)</FormLabel>
-                    <FormControl>
-                      <Input type="number" min={0} max={365} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="delay_hours"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Delay (hours)</FormLabel>
-                    <FormControl>
-                      <Input type="number" min={0} max={23} {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+            <div className="flex flex-col gap-2">
+              <div className="flex items-baseline justify-between gap-2">
+                {/* A heading for the four delay inputs below, not a label for
+                    any one of them — so it uses the base `Label`, not
+                    `FormLabel`, which requires FormField/FormItem context. */}
+                <Label>Wait before this step</Label>
+                <span className="text-caption text-muted-foreground">
+                  {delayTotalSeconds ? formatDuration(delayTotalSeconds) : "Sends immediately"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                <FormField
+                  control={form.control}
+                  name="delay_days"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-caption text-muted-foreground">Days</FormLabel>
+                      <FormControl>
+                        <Input type="number" min={0} max={365} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="delay_hours"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-caption text-muted-foreground">Hours</FormLabel>
+                      <FormControl>
+                        <Input type="number" min={0} max={23} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="delay_minutes"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-caption text-muted-foreground">Minutes</FormLabel>
+                      <FormControl>
+                        <Input type="number" min={0} max={59} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="delay_seconds"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel className="text-caption text-muted-foreground">Seconds</FormLabel>
+                      <FormControl>
+                        <Input type="number" min={0} max={59} {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+              {isSubHourDelay ? (
+                <p className="text-caption text-muted-foreground">
+                  Sub-hour intervals need the campaign&apos;s send window turned off, otherwise this step is
+                  pushed to the next window instead of firing on time.
+                </p>
+              ) : null}
             </div>
 
             {stepType === "email" && (

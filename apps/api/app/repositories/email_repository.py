@@ -165,6 +165,84 @@ class EmailRepository:
             )
         ) or 0
 
+    # ─── Mailbox Daily Activity ────────────────────────────────────────────────
+    #
+    # Every send stamps the mailbox it actually went through into
+    # `personalization_data.sender_mailbox_id` (see `EmailSendingService.
+    # _attempt_send`), including sends that fell back to the org default. That
+    # single stamp is what makes per-mailbox accounting possible without a
+    # dedicated FK column — and it is why these reads filter on the JSONB key
+    # rather than trying to re-derive "which mailbox would this have used".
+
+    @staticmethod
+    def _mailbox_filter(mailbox_id: uuid.UUID):
+        return Email.personalization_data["sender_mailbox_id"].astext == str(mailbox_id)
+
+    async def count_sent_today_for_mailbox(self, organization_id: uuid.UUID, mailbox_id: uuid.UUID) -> int:
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        return await self.db.scalar(
+            select(func.count(Email.id)).where(
+                Email.organization_id == organization_id,
+                self._mailbox_filter(mailbox_id),
+                Email.sent_at.isnot(None),
+                Email.sent_at >= today_start,
+            )
+        ) or 0
+
+    async def mailbox_activity_today(
+        self, organization_id: uuid.UUID, mailbox_id: uuid.UUID
+    ) -> dict[str, Any]:
+        """One day's counters for a single mailbox.
+
+        "Today" is deliberately split by field: dispatch counters (sent,
+        replied, bounced) are keyed off `sent_at` so they describe what this
+        mailbox *did* today, while queue counters (scheduled, processing,
+        pending, failed) are point-in-time snapshots of the current backlog —
+        a draft queued three days ago is still pending right now, and pinning
+        it to today's date would report it as zero."""
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        mailbox = self._mailbox_filter(mailbox_id)
+        org = Email.organization_id == organization_id
+
+        async def _count_today(*conditions) -> int:
+            return await self.db.scalar(
+                select(func.count(Email.id)).where(org, mailbox, *conditions)
+            ) or 0
+
+        sent_today = await _count_today(Email.sent_at.isnot(None), Email.sent_at >= today_start)
+        # `replied` has no Email status of its own — a reply is recorded on the
+        # Lead/Conversation. The email-side signal the outbox already uses is
+        # the lead reaching REPLIED, so count today's sends whose lead replied.
+        from app.models.crm.models import Lead
+        from app.services.lead_status_resolver import REPLIED_OR_LATER
+
+        replied_today = await self.db.scalar(
+            select(func.count(Email.id))
+            .join(Lead, Lead.id == Email.lead_id)
+            .where(
+                org, mailbox,
+                Email.sent_at.isnot(None), Email.sent_at >= today_start,
+                Lead.status.in_(REPLIED_OR_LATER),
+            )
+        ) or 0
+        bounced_today = await _count_today(
+            Email.current_status == "bounced", Email.sent_at.isnot(None), Email.sent_at >= today_start
+        )
+        last_activity_at = await self.db.scalar(
+            select(func.max(func.coalesce(Email.sent_at, Email.updated_at))).where(org, mailbox)
+        )
+
+        return {
+            "sent_today": sent_today,
+            "scheduled": await _count_today(Email.current_status == "scheduled"),
+            "processing": await _count_today(Email.current_status == "sending"),
+            "failed": await _count_today(Email.current_status == "failed"),
+            "pending": await _count_today(Email.current_status == "draft"),
+            "replied": replied_today,
+            "bounced": bounced_today,
+            "last_activity_at": last_activity_at,
+        }
+
     async def list_due_scheduled(self, *, limit: int = 100) -> list[Email]:
         """The Celery beat scheduler's query, across all organizations —
         `FOR UPDATE SKIP LOCKED` so multiple workers can process the batch

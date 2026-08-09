@@ -6,6 +6,23 @@ path here AND from `EmailSendingService._attempt_send`'s success hook when a
 sequence-linked Draft is manually approved-then-sent — both converge on the
 same logic instead of duplicating it, per the module spec.
 
+Two execution modes share this one engine:
+
+- **Autonomous** (`requires_approval=False`): research -> personalize ->
+  generate -> send, with no human in the loop. An AI failure is retried
+  against the campaign's own retry policy (`max_retries` /
+  `retry_delay_seconds`, exponential) and, once exhausted, abandons *that
+  step* and moves the lead on rather than killing the campaign.
+- **Reviewed** (`requires_approval=True`): identical up to generation, then
+  parks the Draft and waits for a human. Resumption comes back through
+  `advance_after_send`.
+
+Every step, in either mode, is bracketed by a `CampaignStepRun` row: claimed
+under a row lock before any work starts, and updated as it moves through
+processing -> ai_processing -> email_generated -> sending -> sent. That row
+is both the exactly-once guard (a redelivered Celery message finds the run
+already claimed and no-ops) and the campaign monitor's data source.
+
 Orchestration only: generation goes through `EmailGenerationService`, sending
 through `EmailSendingService`, engagement checks through
 `email_status_resolver`/`lead_status_resolver` — nothing here reimplements
@@ -22,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models.ai.models import AIOutput
-from app.models.campaigns.models import Campaign, CampaignLead, SequenceStep
+from app.models.campaigns.models import Campaign, CampaignLead, CampaignStepRun, SequenceStep
 from app.models.communication.models import Email
 from app.models.crm.models import Lead
 from app.models.enums import (
@@ -31,6 +48,7 @@ from app.models.enums import (
     AuditActionEnum,
     CampaignLeadStatusEnum,
     CampaignStatusEnum,
+    CampaignStepRunStatusEnum,
     EmailStatusEnum,
     EmailTemplateTypeEnum,
     EmailToneEnum,
@@ -44,15 +62,17 @@ from app.repositories.ai_output_repository import AIOutputRepository
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.campaign_lead_repository import CampaignLeadRepository
 from app.repositories.campaign_repository import CampaignRepository
+from app.repositories.campaign_step_run_repository import CampaignStepRunRepository
 from app.repositories.email_repository import EmailRepository
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.sequence_repository import SequenceRepository
 from app.services.ai.email_generation_service import EmailGenerationService
 from app.services.campaigns.campaign_settings import get_requires_approval
-from app.services.campaigns.send_window import roll_forward_into_window
+from app.services.campaigns.send_window import next_run_at
 from app.services.campaigns.sequence_service import split_condition
 from app.services.email import email_status_resolver
+from app.services.email.email_sender_settings_service import EmailSenderSettingsService
 from app.services.email.email_sending_service import EmailSendingService
 from app.services.lead_status_resolver import has_reached as lead_has_reached
 from app.services.system_actor import resolve_org_owner
@@ -66,10 +86,20 @@ _ENGAGEMENT_MILESTONES: dict[str, EmailStatusEnum] = {
 }
 
 
+class StepRetry(Exception):
+    """Raised internally when a step failed in a way worth retrying. Carries
+    the reason so the step run and the enrollment both record it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class CampaignSchedulerService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
         self.campaign_leads = CampaignLeadRepository(db)
+        self.step_runs = CampaignStepRunRepository(db)
         self.sequences = SequenceRepository(db)
         self.campaigns = CampaignRepository(db)
         self.leads = LeadRepository(db)
@@ -81,6 +111,7 @@ class CampaignSchedulerService:
         self.audit_log = AuditLogRepository(db)
         self.email_generation = EmailGenerationService(db)
         self.email_sending = EmailSendingService(db)
+        self.sender_settings = EmailSenderSettingsService(db)
 
     # ─── Entry point (worker task) ─────────────────────────────────────────────
 
@@ -98,9 +129,11 @@ class CampaignSchedulerService:
             return
 
         if campaign.status != CampaignStatusEnum.ACTIVE.value:
-            # Paused/archived mid-flight: leave next_action_at cleared (the
-            # claim already cleared it) so it's not picked up again until
-            # `CampaignService.activate()` explicitly re-primes it.
+            # Paused/archived between the claim and now. `claim_due_batch`
+            # already excludes non-active campaigns, so this is the narrow
+            # race only — restore the schedule so resuming loses nothing.
+            await self.campaign_leads.update(campaign_lead, {"next_action_at": datetime.now(timezone.utc)})
+            await self.db.commit()
             return
 
         step = campaign_lead.next_step
@@ -108,22 +141,153 @@ class CampaignSchedulerService:
             await self._complete(campaign_lead, campaign)
             return
 
+        run = await self.step_runs.get_or_create(
+            organization_id=campaign_lead.organization_id,
+            campaign_id=campaign.id,
+            campaign_lead_id=campaign_lead.id,
+            lead_id=lead.id,
+            step=step,
+            scheduled_at=campaign_lead.next_action_at or datetime.now(timezone.utc),
+        )
+        if not await self.step_runs.claim(run):
+            # Already sent/skipped/cancelled, or another worker holds it. This
+            # is the exactly-once guard doing its job — do NOT advance the
+            # sequence here, the holder will.
+            await self.db.commit()
+            return
+        await self.campaign_leads.update(
+            campaign_lead, {"last_processed_at": datetime.now(timezone.utc), "last_error": None}
+        )
+        await self.db.commit()
+
         rules, content_source = split_condition(step.condition)
         if await self._should_skip(rules, lead, campaign):
+            await self.step_runs.update(run, {"status": CampaignStepRunStatusEnum.SKIPPED.value})
+            await self.db.commit()
             await self._advance_to_next_step(campaign_lead, step, campaign)
             return
 
-        if step.step_type == SequenceStepTypeEnum.WAIT.value:
-            await self._advance_to_next_step(campaign_lead, step, campaign)
-        elif step.step_type == SequenceStepTypeEnum.TASK.value:
-            await self._execute_task_step(campaign, lead, step)
-            await self._advance_to_next_step(campaign_lead, step, campaign)
-        elif step.step_type == SequenceStepTypeEnum.EMAIL.value:
-            await self._execute_email_step(campaign_lead, step, lead, campaign, content_source)
-        else:
-            # Unsupported types are rejected at creation time — defensive
-            # fallback only, never reached in practice.
-            await self._advance_to_next_step(campaign_lead, step, campaign)
+        try:
+            if step.step_type == SequenceStepTypeEnum.WAIT.value:
+                await self.step_runs.update(
+                    run,
+                    {"status": CampaignStepRunStatusEnum.SKIPPED.value, "sent_at": datetime.now(timezone.utc)},
+                )
+                await self.db.commit()
+                await self._advance_to_next_step(campaign_lead, step, campaign)
+            elif step.step_type == SequenceStepTypeEnum.TASK.value:
+                await self._execute_task_step(campaign, lead, step)
+                await self.step_runs.update(
+                    run,
+                    {"status": CampaignStepRunStatusEnum.SKIPPED.value, "sent_at": datetime.now(timezone.utc)},
+                )
+                await self.db.commit()
+                await self._advance_to_next_step(campaign_lead, step, campaign)
+            elif step.step_type == SequenceStepTypeEnum.EMAIL.value:
+                await self._execute_email_step(campaign_lead, step, lead, campaign, content_source, run)
+            else:
+                # Unsupported types are rejected at creation time — defensive
+                # fallback only, never reached in practice.
+                await self.step_runs.update(run, {"status": CampaignStepRunStatusEnum.SKIPPED.value})
+                await self.db.commit()
+                await self._advance_to_next_step(campaign_lead, step, campaign)
+        except StepRetry as retry:
+            await self._handle_step_failure(campaign_lead, campaign, step, run, retry.reason)
+
+    # ─── Retry policy ───────────────────────────────────────────────────────────
+
+    async def _handle_step_failure(
+        self,
+        campaign_lead: CampaignLead,
+        campaign: Campaign,
+        step: SequenceStep,
+        run: CampaignStepRun,
+        reason: str,
+    ) -> None:
+        """A failed step never kills the campaign. It is retried up to
+        `campaign.max_retries` with exponential backoff off
+        `campaign.retry_delay_seconds`; once exhausted the step is marked
+        FAILED and the lead moves on to the next step, so one lead's bad
+        research or one flaky provider call can't strand the whole sequence.
+
+        Retries re-arm `next_action_at` on the *same* `next_step_id`, so the
+        ordinary beat -> claim -> execute path picks the work back up: there
+        is no second retry mechanism to keep in sync, and a process that dies
+        mid-retry simply resumes from the database like everything else."""
+        attempt = run.retry_count + 1
+        max_retries = max(campaign.max_retries or 0, 0)
+
+        if attempt <= max_retries:
+            backoff = max(campaign.retry_delay_seconds or 60, 1) * (2 ** (attempt - 1))
+            retry_at = self._schedule(campaign, datetime.now(timezone.utc) + timedelta(seconds=backoff))
+            await self.step_runs.update(
+                run,
+                {
+                    "status": CampaignStepRunStatusEnum.SCHEDULED.value,
+                    "retry_count": attempt,
+                    "error_message": reason,
+                    "scheduled_at": retry_at,
+                },
+            )
+            await self.campaign_leads.update(
+                campaign_lead,
+                {
+                    "status": CampaignLeadStatusEnum.IN_PROGRESS.value,
+                    "next_step_id": step.id,
+                    "next_action_at": retry_at,
+                    "last_error": reason,
+                },
+            )
+            await self.db.commit()
+            return
+
+        await self.step_runs.update(
+            run,
+            {
+                "status": CampaignStepRunStatusEnum.FAILED.value,
+                "retry_count": attempt,
+                "error_message": reason,
+            },
+        )
+        await self.audit_log.record(
+            organization_id=campaign.organization_id, actor_id=None, actor_email=None,
+            action=AuditActionEnum.UPDATE, resource_type="campaign_step_run", resource_id=run.id,
+            changes={
+                "event": "campaign_step_abandoned", "reason": reason,
+                "attempts": attempt, "step_order": step.step_order,
+            },
+        )
+        await self.campaign_leads.update(campaign_lead, {"last_error": reason})
+        await self.db.commit()
+        # Abandon this step, keep the sequence alive.
+        await self._advance_to_next_step(campaign_lead, step, campaign)
+
+    async def retry_step_run(self, run: CampaignStepRun) -> CampaignStepRun:
+        """Operator-triggered retry of a FAILED step run (the monitor's
+        "Retry" action). Re-arms the enrollment on that same step and lets
+        the ordinary scheduler pass execute it."""
+        campaign_lead = await self.campaign_leads.get_by_id(run.campaign_lead_id, run.organization_id)
+        if campaign_lead is None:
+            return run
+        now = datetime.now(timezone.utc)
+        await self.step_runs.update(
+            run,
+            {
+                "status": CampaignStepRunStatusEnum.SCHEDULED.value,
+                "error_message": None, "scheduled_at": now, "started_at": None,
+            },
+        )
+        await self.campaign_leads.update(
+            campaign_lead,
+            {
+                "status": CampaignLeadStatusEnum.IN_PROGRESS.value,
+                "next_step_id": run.sequence_step_id,
+                "next_action_at": now,
+                "last_error": None,
+            },
+        )
+        await self.db.commit()
+        return run
 
     # ─── Auto-stop ──────────────────────────────────────────────────────────────
 
@@ -197,44 +361,90 @@ class CampaignSchedulerService:
         )
 
     async def _execute_email_step(
-        self, campaign_lead: CampaignLead, step: SequenceStep, lead: Lead, campaign: Campaign, content_source: str
+        self,
+        campaign_lead: CampaignLead,
+        step: SequenceStep,
+        lead: Lead,
+        campaign: Campaign,
+        content_source: str,
+        run: CampaignStepRun,
     ) -> None:
         if not lead.email:
+            # Not retryable — no amount of waiting gives this lead an address.
+            await self.step_runs.update(
+                run,
+                {
+                    "status": CampaignStepRunStatusEnum.FAILED.value,
+                    "error_message": "Lead has no email address on file.",
+                },
+            )
             await self.audit_log.record(
                 organization_id=campaign.organization_id, actor_id=None, actor_email=None,
                 action=AuditActionEnum.UPDATE, resource_type="campaign_lead", resource_id=campaign_lead.id,
                 changes={"event": "campaign_step_skipped_no_email", "lead_id": str(lead.id)},
             )
             await self.db.commit()
-            return  # stalled: next_action_at stays cleared until manually re-enrolled/fixed
+            await self._advance_to_next_step(campaign_lead, step, campaign)
+            return
 
         sent_today = await self.emails.count_sent_today_for_campaign(campaign.id)
         if sent_today >= campaign.daily_send_limit:
-            tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
-            next_slot = roll_forward_into_window(
-                tomorrow, send_days=campaign.send_days, send_start_hour=campaign.send_start_hour,
-                send_end_hour=campaign.send_end_hour, tz_name=campaign.timezone,
+            # Not a failure — defer without consuming a retry. The step run
+            # goes back to SCHEDULED so tomorrow's pass re-claims it.
+            next_slot = self._schedule(campaign, datetime.now(timezone.utc) + timedelta(days=1))
+            await self.step_runs.update(
+                run,
+                {
+                    "status": CampaignStepRunStatusEnum.SCHEDULED.value, "scheduled_at": next_slot,
+                    "started_at": None,
+                    "error_message": f"Campaign daily send limit ({campaign.daily_send_limit}) reached.",
+                },
             )
             await self.campaign_leads.update(
-                campaign_lead, {"status": CampaignLeadStatusEnum.IN_PROGRESS.value, "next_action_at": next_slot}
+                campaign_lead,
+                {
+                    "status": CampaignLeadStatusEnum.IN_PROGRESS.value,
+                    "next_step_id": step.id, "next_action_at": next_slot,
+                },
             )
             await self.db.commit()
             return
 
         actor = await resolve_org_owner(self.db, campaign.organization_id)
-        from_email = campaign.owner.email if campaign.owner else actor.email
-        from_name = campaign.owner.full_name if campaign.owner else actor.full_name
+        from_email, from_name, mailbox_id = await self._resolve_sender_identity(campaign, actor)
+        await self.step_runs.update(run, {"sender_mailbox_id": mailbox_id})
 
         if content_source == "ai_personalized":
-            email = await self._generate_ai_email(campaign_lead, lead, campaign, actor=actor,
-                                                    from_email=from_email, from_name=from_name)
+            email = await self._generate_ai_email(
+                campaign_lead, lead, campaign, run, actor=actor, from_email=from_email, from_name=from_name
+            )
         else:
-            email = await self._create_email_from_template(campaign_lead, step, lead, campaign,
-                                                              from_email=from_email, from_name=from_name)
+            email = await self._create_email_from_template(
+                campaign_lead, step, lead, campaign, from_email=from_email, from_name=from_name
+            )
         if email is None:
-            return  # generation/template failure already logged by the callee
+            raise StepRetry("Email content could not be produced for this step.")
 
-        await self.emails.update(email, {"campaign_lead_id": campaign_lead.id, "sequence_step_id": step.id})
+        personalization = dict(email.personalization_data or {})
+        if mailbox_id is not None:
+            # Routes this send through the campaign's chosen mailbox — the
+            # same JSONB key `EmailSendingService` reads at dispatch time and
+            # Mailbox Daily Activity counts against.
+            personalization["sender_mailbox_id"] = str(mailbox_id)
+        await self.emails.update(
+            email,
+            {
+                "campaign_lead_id": campaign_lead.id, "sequence_step_id": step.id,
+                "personalization_data": personalization or None,
+            },
+        )
+        await self.step_runs.update(
+            run,
+            {
+                "status": CampaignStepRunStatusEnum.EMAIL_GENERATED.value,
+                "email_id": email.id, "generated_at": datetime.now(timezone.utc),
+            },
+        )
         await self.db.commit()
 
         if get_requires_approval(campaign):
@@ -247,6 +457,7 @@ class CampaignSchedulerService:
                     body=f"A draft for {lead.full_name} in '{campaign.name}' is ready to review.",
                     entity_type="email", entity_id=email.id, action_url=f"/leads/{lead.id}",
                 )
+            await self.step_runs.update(run, {"status": CampaignStepRunStatusEnum.AWAITING_APPROVAL.value})
             await self.campaign_leads.update(
                 campaign_lead, {"status": CampaignLeadStatusEnum.IN_PROGRESS.value, "next_action_at": None}
             )
@@ -256,15 +467,41 @@ class CampaignSchedulerService:
             # `advance_after_send` at that point, resuming the sequence.
             return
 
+        # Full automation: send immediately, no approval screen.
+        await self.step_runs.update(run, {"status": CampaignStepRunStatusEnum.SENDING.value})
+        await self.db.commit()
         try:
             await self.email_sending.send_now(campaign.organization_id, email.id, actor=actor)
-        except Exception:  # noqa: BLE001 — a suppressed/failed send stalls this lead; _attempt_send already recorded why
-            return
-        # On success, `_attempt_send`'s hook already called `advance_after_send` — nothing more to do here.
+        except Exception as exc:  # noqa: BLE001 — every send failure reason is already recorded on the Email row
+            raise StepRetry(f"Send failed: {exc}") from exc
+        # On success, `_attempt_send`'s hook already called `advance_after_send`
+        # (which also marks this run SENT) — nothing more to do here.
+
+    async def _resolve_sender_identity(
+        self, campaign: Campaign, actor
+    ) -> tuple[str, str | None, uuid.UUID | None]:
+        """The campaign's configured mailbox wins; otherwise fall back to the
+        campaign owner / org owner identity that was used before per-campaign
+        mailboxes existed."""
+        if campaign.sender_mailbox_id is not None:
+            try:
+                mailbox_email, mailbox_from_name, _reply_to = await self.sender_settings.get_mailbox_identity(
+                    campaign.organization_id, campaign.sender_mailbox_id
+                )
+            except Exception:  # noqa: BLE001 — mailbox deleted/disconnected mid-campaign; fall through to the owner identity
+                mailbox_email = ""
+                mailbox_from_name = None
+            if mailbox_email:
+                owner_name = campaign.owner.full_name if campaign.owner else actor.full_name
+                return mailbox_email, (mailbox_from_name or owner_name), campaign.sender_mailbox_id
+
+        from_email = campaign.owner.email if campaign.owner else actor.email
+        from_name = campaign.owner.full_name if campaign.owner else actor.full_name
+        return from_email, from_name, None
 
     async def _create_email_from_template(
         self, campaign_lead: CampaignLead, step: SequenceStep, lead: Lead, campaign: Campaign,
-        *, from_email: str, from_name: str,
+        *, from_email: str, from_name: str | None,
     ) -> Email | None:
         template = step.email_template
         if template is None:
@@ -291,27 +528,61 @@ class CampaignSchedulerService:
         return email
 
     async def _generate_ai_email(
-        self, campaign_lead: CampaignLead, lead: Lead, campaign: Campaign,
-        *, actor, from_email: str, from_name: str,
+        self, campaign_lead: CampaignLead, lead: Lead, campaign: Campaign, run: CampaignStepRun,
+        *, actor, from_email: str, from_name: str | None,
     ) -> Email | None:
+        """Runs the full AI job — company research, prospect analysis and
+        email copy all flow from the organization's configured system prompt
+        (`EmailGenerationService` -> `AIJobService` -> the active
+        `PromptVersion`), which is exactly the knob the operator is meant to
+        use to control how the AI does this job."""
         template_type = (
             EmailTemplateTypeEnum.COLD_OUTREACH if campaign_lead.current_step_order == 0
             else EmailTemplateTypeEnum.FOLLOW_UP
         )
-        job = await self.email_generation.generate_email(
-            campaign.organization_id, lead.id, actor=actor, template_type=template_type,
-            tone=EmailToneEnum.PROFESSIONAL, variant_count=1,
-        )
+        await self.step_runs.update(run, {"status": CampaignStepRunStatusEnum.AI_PROCESSING.value})
+        await self.db.commit()
+
+        try:
+            job = await self.email_generation.generate_email(
+                campaign.organization_id, lead.id, actor=actor, template_type=template_type,
+                tone=EmailToneEnum.PROFESSIONAL, variant_count=1,
+            )
+        except Exception as exc:  # noqa: BLE001 — research not ready, plan limit, provider error: all retryable
+            await self.step_runs.update(
+                run, {"ai_status": AIJobStatusEnum.FAILED.value, "error_message": str(exc)}
+            )
+            await self.db.commit()
+            raise StepRetry(f"AI generation could not start: {exc}") from exc
+
+        await self.step_runs.update(run, {"ai_job_id": job.id, "ai_status": job.status})
+        await self.db.commit()
+
         output = await self._wait_for_variant(job.id, campaign.organization_id)
         if output is None:
+            final_job = await self.ai_jobs.get_by_id(job.id, campaign.organization_id)
+            await self.step_runs.update(
+                run,
+                {
+                    "ai_status": (final_job.status if final_job else AIJobStatusEnum.FAILED.value),
+                    "error_message": (final_job.error_message if final_job else None) or "AI generation produced no email variant.",
+                },
+            )
             await self.audit_log.record(
                 organization_id=campaign.organization_id, actor_id=None, actor_email=None,
                 action=AuditActionEnum.UPDATE, resource_type="campaign_lead", resource_id=campaign_lead.id,
                 changes={"event": "campaign_step_ai_generation_failed", "ai_job_id": str(job.id)},
             )
             await self.db.commit()
-            return None
+            raise StepRetry("AI generation produced no email variant.")
 
+        await self.step_runs.update(run, {"ai_status": AIJobStatusEnum.COMPLETED.value})
+        # `approve_variant` is a content-materialization step here, not a
+        # human gate: in autonomous mode nobody is asked, the DRAFT it creates
+        # is sent moments later by the caller. Reused rather than
+        # reimplemented so AI-drafted campaign emails carry the identical
+        # AIOutput linkage, template handling and lead-status side effects as
+        # a hand-approved one.
         return await self.email_generation.approve_variant(
             campaign.organization_id, output.id, actor=actor, from_email=from_email, from_name=from_name,
         )
@@ -338,7 +609,7 @@ class CampaignSchedulerService:
 
     # ─── Advance / complete ─────────────────────────────────────────────────────
 
-    async def advance_after_send(self, campaign_lead_id: uuid.UUID) -> None:
+    async def advance_after_send(self, campaign_lead_id: uuid.UUID, email_id: uuid.UUID | None = None) -> None:
         """Called both by this service's own automation send path (via the
         `_attempt_send` hook, same call stack) and externally by
         `EmailSendingService._attempt_send` when a sequence-linked Draft is
@@ -352,7 +623,31 @@ class CampaignSchedulerService:
         )
         if campaign is None:
             return
+
+        if email_id is not None:
+            run = await self.step_runs.get_by_email_id(email_id)
+            if run is not None:
+                await self.step_runs.update(
+                    run,
+                    {
+                        "status": CampaignStepRunStatusEnum.SENT.value,
+                        "sent_at": datetime.now(timezone.utc), "error_message": None,
+                    },
+                )
+                await self.db.commit()
+
         await self._advance_to_next_step(campaign_lead, campaign_lead.next_step, campaign)
+
+    def _schedule(self, campaign: Campaign, candidate: datetime) -> datetime:
+        """Every "when does this run" decision in this module goes through
+        here, so the `respect_send_window` opt-out is honoured in exactly one
+        place instead of at each call site."""
+        return next_run_at(
+            candidate,
+            send_days=campaign.send_days, send_start_hour=campaign.send_start_hour,
+            send_end_hour=campaign.send_end_hour, tz_name=campaign.timezone,
+            respect_send_window=campaign.respect_send_window,
+        )
 
     async def _advance_to_next_step(
         self, campaign_lead: CampaignLead, completed_step: SequenceStep, campaign: Campaign
@@ -370,11 +665,7 @@ class CampaignSchedulerService:
             await self._maybe_complete_campaign(campaign)
             return
 
-        candidate = datetime.now(timezone.utc) + timedelta(days=next_step.delay_days, hours=next_step.delay_hours)
-        run_at = roll_forward_into_window(
-            candidate, send_days=campaign.send_days, send_start_hour=campaign.send_start_hour,
-            send_end_hour=campaign.send_end_hour, tz_name=campaign.timezone,
-        )
+        run_at = self._schedule(campaign, datetime.now(timezone.utc) + step_interval(next_step))
         await self.campaign_leads.update(
             campaign_lead,
             {
@@ -382,11 +673,20 @@ class CampaignSchedulerService:
                 "next_step_id": next_step.id, "next_action_at": run_at,
             },
         )
+        # Pre-create the next run row so the monitor shows what is coming,
+        # not just what has already happened. `get_or_create` keeps this
+        # idempotent if the step is later re-scheduled.
+        await self.step_runs.get_or_create(
+            organization_id=campaign_lead.organization_id, campaign_id=campaign.id,
+            campaign_lead_id=campaign_lead.id, lead_id=campaign_lead.lead_id,
+            step=next_step, scheduled_at=run_at,
+        )
         # Only worth surfacing when there's an actual wait — an immediate
-        # (delay_days=delay_hours=0) advance isn't a "time left" the owner
-        # needs a countdown notification for.
+        # (zero-delay) advance isn't a "time left" the owner needs a
+        # countdown notification for. Minute-scale autonomous steps are
+        # likewise too frequent to be worth a notification each.
         owner_id = campaign.owner_id
-        if owner_id and (next_step.delay_days > 0 or next_step.delay_hours > 0):
+        if owner_id and step_interval(next_step) >= timedelta(hours=1):
             lead = campaign_lead.lead
             await self.notifications.create(
                 organization_id=campaign.organization_id, user_id=owner_id,
@@ -440,6 +740,19 @@ class CampaignSchedulerService:
                     entity_type="campaign", entity_id=campaign.id, action_url=f"/campaigns/{campaign.id}",
                 )
             await self.db.commit()
+
+
+def step_interval(step: SequenceStep) -> timedelta:
+    """A step's configured delay as a single duration. Split across four
+    columns rather than one seconds count so the builder UI can round-trip
+    "2 days 3 hours" without unit-guessing, and so pre-existing
+    days/hours-only steps keep working untouched."""
+    return timedelta(
+        days=step.delay_days or 0,
+        hours=step.delay_hours or 0,
+        minutes=step.delay_minutes or 0,
+        seconds=step.delay_seconds or 0,
+    )
 
 
 def _render_context(lead: Lead) -> dict:

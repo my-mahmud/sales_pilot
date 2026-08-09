@@ -162,6 +162,32 @@ class SenderMailboxResponse(BaseModel):
     updated_at: datetime
 
 
+class MailboxDailyActivityResponse(BaseModel):
+    """One connected mailbox's day at a glance (Mailbox Daily Activity).
+
+    `sent_today`, `replied` and `bounced` describe what this mailbox did
+    today; `scheduled`, `processing`, `pending` and `failed` are the current
+    queue depth regardless of when those rows were created — a draft queued
+    last week is still pending now.
+    """
+
+    mailbox_id: str
+    name: str
+    email_address: str | None
+    is_active: bool
+    is_default: bool
+    sent_today: int
+    scheduled: int
+    processing: int
+    failed: int
+    pending: int
+    replied: int
+    bounced: int
+    last_activity_at: datetime | None
+    daily_limit: int
+    remaining: int
+
+
 class UnsubscribeInfoResponse(BaseModel):
     lead_first_name: str | None
     organization_name: str

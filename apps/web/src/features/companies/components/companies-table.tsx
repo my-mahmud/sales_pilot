@@ -182,7 +182,7 @@ export function CompaniesTable({ onEditCompany, onCreateCompany }: CompaniesTabl
           </>
         }
         bulkActions={
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <Button variant="ghost" size="sm" onClick={() => setAssignOwnerCompanyIds(selectedCompanyIds)}>
               <UserCog className="size-4" />
               Assign owner

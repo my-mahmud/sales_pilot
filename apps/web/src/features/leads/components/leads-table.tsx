@@ -227,7 +227,7 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
           </>
         }
         bulkActions={
-          <div className="flex items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <Button
               variant="ghost"
               size="sm"

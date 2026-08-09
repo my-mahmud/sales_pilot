@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PermissionGuard } from "@/components/guards";
+import { MailboxDailyActivityPanel } from "@/features/email-sender/components/mailbox-daily-activity-panel";
 import { SenderMailboxManagementPanel } from "@/features/email-sender/components/sender-mailbox-management-panel";
 import { EditOrganizationDrawer } from "@/features/organizations/components/edit-organization-drawer";
 import { InvitationList } from "@/features/organizations/components/invitation-list";
@@ -102,6 +103,7 @@ export default function OrganizationSettingsPage(): React.ReactElement {
           <TabsTrigger value="members">Members</TabsTrigger>
           <PermissionGuard permission="campaigns.manage" fallback={<></>}>
             <TabsTrigger value="email-sender">Sender Mailboxes</TabsTrigger>
+            <TabsTrigger value="mailbox-activity">Mailbox Activity</TabsTrigger>
           </PermissionGuard>
           <PermissionGuard permission="organizations.delete" fallback={<></>}>
             <TabsTrigger value="danger">Danger zone</TabsTrigger>
@@ -193,6 +195,10 @@ export default function OrganizationSettingsPage(): React.ReactElement {
         <PermissionGuard permission="campaigns.manage" fallback={<></>}>
           <TabsContent value="email-sender">
             <SenderMailboxManagementPanel />
+          </TabsContent>
+
+          <TabsContent value="mailbox-activity">
+            <MailboxDailyActivityPanel />
           </TabsContent>
         </PermissionGuard>
 

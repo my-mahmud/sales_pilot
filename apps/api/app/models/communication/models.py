@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
     Boolean, DateTime, Float, ForeignKey, Index, Integer,
-    String, Text, UniqueConstraint, func,
+    String, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -154,6 +154,16 @@ class Email(BaseModel):
         Index("ix_emails_org_lead", "organization_id", "lead_id"),
         Index("ix_emails_sent_at", "sent_at"),
         Index("ix_emails_tracking_pixel", "tracking_pixel_id"),
+        # Mailbox Daily Activity counts by the mailbox each send actually went
+        # through, which lives in `personalization_data.sender_mailbox_id`
+        # (see `EmailSendingService._attempt_send`). An expression index —
+        # declared here so autogenerate matches the migration rather than
+        # proposing to drop it.
+        Index(
+            "ix_emails_sender_mailbox",
+            text("(personalization_data ->> 'sender_mailbox_id')"),
+            postgresql_where=text("personalization_data IS NOT NULL"),
+        ),
     )
 
 

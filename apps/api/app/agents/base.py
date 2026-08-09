@@ -21,7 +21,9 @@ Uses the existing `database_url` — no new datastore, just new tables
 idempotently by `.setup()` the first time a process needs them.
 """
 
+import asyncio
 import json
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -70,22 +72,55 @@ async def bootstrap_checkpoint_tables() -> None:
     relative to each other, so on a brand-new database more than one process
     can call this at once — wrapped in a Postgres advisory lock (held on a
     connection separate from the checkpointer's own) so they serialize
-    instead of racing each other's `CREATE INDEX CONCURRENTLY IF NOT EXISTS`."""
-    import psycopg
+    instead of racing each other's `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 
-    async with await psycopg.AsyncConnection.connect(_psycopg_conn_string(), autocommit=True) as lock_conn:
-        await lock_conn.execute("SELECT pg_advisory_lock(%s)", (_BOOTSTRAP_LOCK_KEY,))
+    Deliberately uses the *sync* psycopg driver on a worker thread rather than
+    `AsyncPostgresSaver` on the caller's loop: this is one-shot DDL at startup,
+    so it gains nothing from being async, and staying off the event loop keeps
+    it working under Windows' default `ProactorEventLoop` — which psycopg's
+    async mode rejects outright (see `app/core/asyncio_compat.py`). That
+    matters because `uvicorn app.main:app` imports this app *inside* its
+    already-running loop, too late for any policy switch to help, so a plain
+    `uvicorn` dev run on Windows would otherwise die during startup."""
+    await asyncio.to_thread(_bootstrap_checkpoint_tables_sync)
+
+
+def _bootstrap_checkpoint_tables_sync() -> None:
+    import psycopg
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    with psycopg.connect(_psycopg_conn_string(), autocommit=True) as lock_conn:
+        lock_conn.execute("SELECT pg_advisory_lock(%s)", (_BOOTSTRAP_LOCK_KEY,))
         try:
-            async with AsyncPostgresSaver.from_conn_string(_psycopg_conn_string()) as checkpointer:
-                await checkpointer.setup()
+            with PostgresSaver.from_conn_string(_psycopg_conn_string()) as checkpointer:
+                checkpointer.setup()
         finally:
-            await lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_BOOTSTRAP_LOCK_KEY,))
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (_BOOTSTRAP_LOCK_KEY,))
 
 
 @asynccontextmanager
 async def checkpointer_context() -> AsyncIterator[AsyncPostgresSaver]:
+    _require_selector_event_loop()
     async with AsyncPostgresSaver.from_conn_string(_psycopg_conn_string()) as checkpointer:
         yield checkpointer
+
+
+def _require_selector_event_loop() -> None:
+    """`AsyncPostgresSaver` speaks psycopg async, which refuses to run on
+    Windows' default `ProactorEventLoop`. Only reachable when a job executes
+    in-process on Windows (`AI_EXECUTE_JOBS_EAGERLY=true`, or a Celery worker
+    whose entry point skipped `ensure_selector_event_loop_policy()`) — raise
+    the actionable message here instead of psycopg's, which says nothing about
+    how this app is meant to be started."""
+    if sys.platform != "win32":
+        return
+    if isinstance(asyncio.get_running_loop(), asyncio.ProactorEventLoop):
+        raise RuntimeError(
+            "The AI engine's Postgres checkpointer needs a selector-based event loop, but this "
+            "process is running Windows' default ProactorEventLoop. Start the API with "
+            "`python -m app` (or `uvicorn app.main:app --reload`) instead of a plain `uvicorn` "
+            "invocation — see app/core/asyncio_compat.py."
+        )
 
 
 # ─── Step-event streaming ────────────────────────────────────────────────────

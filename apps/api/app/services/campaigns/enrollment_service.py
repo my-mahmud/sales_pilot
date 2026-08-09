@@ -1,22 +1,25 @@
 """Campaigns -> Lead enrollment (individual, bulk, and by saved filter)."""
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions.errors import NotFoundError, ValidationError
 from app.models.campaigns.models import Campaign, CampaignLead, Sequence
-from app.models.enums import ActivityTypeEnum, AuditActionEnum, CampaignLeadStatusEnum
+from app.models.enums import (
+    ActivityTypeEnum, AuditActionEnum, CampaignLeadStatusEnum, CampaignStatusEnum,
+)
 from app.models.identity.models import User
 from app.repositories.activity_repository import ActivityRepository
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.campaign_lead_repository import CampaignLeadRepository
 from app.repositories.campaign_repository import CampaignRepository
+from app.repositories.campaign_step_run_repository import CampaignStepRunRepository
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.sequence_repository import SequenceRepository
 from app.schemas.campaigns import BulkEnrollResponse, EnrollByFilterRequest
-from app.services.campaigns.send_window import roll_forward_into_window
+from app.services.campaigns.send_window import next_run_at
 
 
 class EnrollmentService:
@@ -25,6 +28,7 @@ class EnrollmentService:
         self.campaigns = CampaignRepository(db)
         self.sequences = SequenceRepository(db)
         self.campaign_leads = CampaignLeadRepository(db)
+        self.step_runs = CampaignStepRunRepository(db)
         self.leads = LeadRepository(db)
         self.activities = ActivityRepository(db)
         self.audit_log = AuditLogRepository(db)
@@ -45,12 +49,36 @@ class EnrollmentService:
             raise ValidationError("This campaign's sequence has no steps yet.")
         return sequence
 
-    def _first_step_run_at(self, campaign: Campaign, sequence: Sequence) -> tuple[uuid.UUID, datetime]:
+    def _first_step_run_at(self, campaign: Campaign, sequence: Sequence) -> tuple[uuid.UUID, datetime | None]:
+        """When step 1 fires for a newly enrolled lead.
+
+        Three cases, in order:
+        - The campaign has a future `scheduled_start_at` -> that instant plus
+          step 1's own delay. Enrolling more leads before the start time
+          simply adds them to the same launch.
+        - The campaign is not running yet (draft/paused) -> `None`. Nothing is
+          scheduled until someone activates it, and `activate()` primes these
+          rows at that point. Scheduling them here would mean a draft campaign
+          quietly started sending the moment its first step came due.
+        - Otherwise (already active) -> now plus step 1's delay.
+        """
+        from app.services.campaigns.campaign_scheduler_service import step_interval
+
         first_step = min((s for s in sequence.steps if s.is_active), key=lambda s: s.step_order)
-        candidate = datetime.now(timezone.utc) + timedelta(days=first_step.delay_days, hours=first_step.delay_hours)
-        run_at = roll_forward_into_window(
-            candidate, send_days=campaign.send_days, send_start_hour=campaign.send_start_hour,
+        now = datetime.now(timezone.utc)
+
+        if campaign.scheduled_start_at and campaign.scheduled_start_at > now:
+            base: datetime | None = campaign.scheduled_start_at
+        elif campaign.status != CampaignStatusEnum.ACTIVE.value:
+            return first_step.id, None
+        else:
+            base = now
+
+        run_at = next_run_at(
+            base + step_interval(first_step),
+            send_days=campaign.send_days, send_start_hour=campaign.send_start_hour,
             send_end_hour=campaign.send_end_hour, tz_name=campaign.timezone,
+            respect_send_window=campaign.respect_send_window,
         )
         return first_step.id, run_at
 
@@ -71,11 +99,16 @@ class EnrollmentService:
 
         sequence = await self._resolve_sequence(campaign, sequence_id)
         next_step_id, next_action_at = self._first_step_run_at(campaign, sequence)
+        first_step = next(s for s in sequence.steps if s.id == next_step_id)
 
         campaign_lead = await self.campaign_leads.create(
             campaign_id=campaign_id, lead_id=lead_id, organization_id=organization_id,
             sequence_id=sequence.id, status=CampaignLeadStatusEnum.ENROLLED.value,
             current_step_order=0, next_step_id=next_step_id, next_action_at=next_action_at,
+        )
+        await self.step_runs.get_or_create(
+            organization_id=organization_id, campaign_id=campaign_id, campaign_lead_id=campaign_lead.id,
+            lead_id=lead_id, step=first_step, scheduled_at=next_action_at,
         )
         await self.activities.record(
             organization_id=organization_id, lead_id=lead_id, actor_id=actor.id,
@@ -101,6 +134,7 @@ class EnrollmentService:
             raise NotFoundError("Campaign not found.")
         sequence = await self._resolve_sequence(campaign, sequence_id)
         next_step_id, next_action_at = self._first_step_run_at(campaign, sequence)
+        first_step = next(s for s in sequence.steps if s.id == next_step_id)
 
         leads = await self.leads.get_many_by_ids(lead_ids, organization_id)
         found_ids = {lead.id for lead in leads}
@@ -113,10 +147,14 @@ class EnrollmentService:
             if await self.campaign_leads.get_by_campaign_and_lead(campaign_id, lead.id) is not None:
                 skipped += 1
                 continue
-            await self.campaign_leads.create(
+            campaign_lead = await self.campaign_leads.create(
                 campaign_id=campaign_id, lead_id=lead.id, organization_id=organization_id,
                 sequence_id=sequence.id, status=CampaignLeadStatusEnum.ENROLLED.value,
                 current_step_order=0, next_step_id=next_step_id, next_action_at=next_action_at,
+            )
+            await self.step_runs.get_or_create(
+                organization_id=organization_id, campaign_id=campaign_id, campaign_lead_id=campaign_lead.id,
+                lead_id=lead.id, step=first_step, scheduled_at=next_action_at,
             )
             enrolled_ids.append(lead.id)
             enrolled += 1

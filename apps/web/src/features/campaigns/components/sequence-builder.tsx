@@ -9,6 +9,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { IconButton } from "@/components/ui/icon-button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChevronDown, ChevronUp, Clock3, Mail, Pencil, Sparkles, Trash2, Workflow } from "@/icons";
+import { formatDuration } from "@/lib/timezone";
 import { useCampaignSequence } from "../hooks/use-campaign-sequence";
 import { useCreateSequence, useDeleteSequenceStep, useMoveSequenceStep } from "../hooks/use-sequence-mutations";
 import { STEP_TYPE_LABELS, type SequenceStepResponse } from "../types";
@@ -120,8 +121,8 @@ export function SequenceBuilder({ campaignId }: SequenceBuilderProps): React.Rea
                         )}
                       </div>
                       <span className="text-caption text-muted-foreground">
-                        {step.delay_days > 0 || step.delay_hours > 0
-                          ? `Waits ${step.delay_days > 0 ? `${step.delay_days}d ` : ""}${step.delay_hours > 0 ? `${step.delay_hours}h ` : ""}after the previous step`
+                        {step.delay_total_seconds > 0
+                          ? `Waits ${formatDuration(step.delay_total_seconds)} after the previous step`
                           : "Runs immediately after the previous step"}
                       </span>
                     </div>

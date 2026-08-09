@@ -92,6 +92,10 @@ class OrganizationResponse(BaseModel):
     id: str
     name: str
     slug: str
+    # Carried on the minimal /auth/me shape (rather than left to
+    # OrganizationDetailResponse) so the app chrome can brand the header with
+    # the tenant's logo without a second request on every page load.
+    logo_url: str | None
     timezone: str
     is_active: bool
 

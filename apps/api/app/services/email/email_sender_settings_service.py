@@ -75,13 +75,7 @@ class EmailSenderSettingsService:
             if row is not None and row.integration_type != _INTEGRATION_TYPE:
                 row = None
         else:
-            candidates = [
-                r for r in await self.integrations.list_org_level_by_type(organization_id, _INTEGRATION_TYPE)
-                if r.is_active
-            ]
-            row = next((r for r in candidates if (r.config or {}).get("is_default")), None)
-            if row is None and candidates:
-                row = candidates[0]
+            row = await self.resolve_default_mailbox(organization_id)
 
         if row is not None and row.is_active:
             config = row.config or {}
@@ -103,6 +97,20 @@ class EmailSenderSettingsService:
             )
         return None
 
+    async def resolve_default_mailbox(self, organization_id: uuid.UUID) -> Integration | None:
+        """The org's default mailbox: the one flagged `config.is_default`,
+        else (backward compatibility for orgs that connected a single mailbox
+        before the flag existed) the first active one. Extracted so
+        `resolve_credentials`, the send-time mailbox stamp, and Mailbox Daily
+        Activity all agree on which mailbox "the default" means."""
+        candidates = [
+            r for r in await self.integrations.list_org_level_by_type(organization_id, _INTEGRATION_TYPE)
+            if r.is_active
+        ]
+        return next((r for r in candidates if (r.config or {}).get("is_default")), None) or (
+            candidates[0] if candidates else None
+        )
+
     async def daily_send_limit(self, organization_id: uuid.UUID) -> int:
         """Org Integration override (`config.daily_send_limit`) first,
         platform default second — same override shape as credentials."""
@@ -110,6 +118,48 @@ class EmailSenderSettingsService:
         if row is not None and row.config and row.config.get("daily_send_limit"):
             return int(row.config["daily_send_limit"])
         return get_settings().outreach_daily_send_limit_default
+
+    async def mailbox_daily_send_limit(self, organization_id: uuid.UUID, mailbox_id: uuid.UUID) -> int:
+        """The limit for one specific mailbox, for orgs running several. Falls
+        back to the platform default when that mailbox sets none."""
+        row = await self.integrations.get_by_id(mailbox_id, organization_id)
+        if row is not None and row.config and row.config.get("daily_send_limit"):
+            return int(row.config["daily_send_limit"])
+        return get_settings().outreach_daily_send_limit_default
+
+    # ─── Mailbox Daily Activity ────────────────────────────────────────────────
+
+    async def daily_activity(self, organization_id: uuid.UUID) -> list[dict]:
+        """Per-mailbox counters for the Mailbox Daily Activity view: what each
+        connected mailbox sent today, what it still has queued, and how much
+        of its daily allowance is left.
+
+        Counts come from `EmailRepository.mailbox_activity_today`, which keys
+        off the `sender_mailbox_id` every send stamps onto the Email row — so
+        the numbers describe what actually went through each mailbox rather
+        than what was configured to."""
+        platform_default = get_settings().outreach_daily_send_limit_default
+        mailboxes = await self.list_mailboxes(organization_id)
+        default_mailbox = await self.resolve_default_mailbox(organization_id)
+
+        activity: list[dict] = []
+        for mailbox in mailboxes:
+            config = mailbox.config or {}
+            limit = int(config.get("daily_send_limit") or platform_default)
+            counts = await self.emails.mailbox_activity_today(organization_id, mailbox.id)
+            activity.append(
+                {
+                    "mailbox_id": str(mailbox.id),
+                    "name": mailbox.name,
+                    "email_address": mailbox.external_account_email or config.get("username"),
+                    "is_active": mailbox.is_active,
+                    "is_default": bool(default_mailbox is not None and default_mailbox.id == mailbox.id),
+                    "daily_limit": limit,
+                    "remaining": max(limit - counts["sent_today"], 0),
+                    **counts,
+                }
+            )
+        return activity
 
     # ─── Settings read ──────────────────────────────────────────────────────────
 

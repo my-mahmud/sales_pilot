@@ -6,6 +6,13 @@ campaign's own timezone). This is the scheduling-time counterpart to
 `EmailSendingService._within_send_window`'s send-time check — same
 days/hours reasoning, computing "when should this run" instead of checking
 "is now valid".
+
+`next_run_at` is the entry point callers should use: it wraps the
+roll-forward with the campaign's `respect_send_window` flag. A campaign
+running a precisely-timed autonomous sequence (steps minutes apart) sets
+that flag False — otherwise a step due at 17:02 would be silently pushed to
+09:00 the next business day, which for a 2-minute interval is not a
+"business hours" nicety but a broken sequence.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -39,3 +46,22 @@ def roll_forward_into_window(
                 return local.astimezone(timezone.utc)
         local = (local + timedelta(days=1)).replace(hour=send_start_hour, minute=0, second=0, microsecond=0)
     return local.astimezone(timezone.utc)
+
+
+def next_run_at(
+    candidate: datetime,
+    *,
+    send_days: list[str] | None,
+    send_start_hour: int,
+    send_end_hour: int,
+    tz_name: str,
+    respect_send_window: bool,
+) -> datetime:
+    """`roll_forward_into_window` when the campaign observes a send window,
+    the candidate unchanged (normalized to UTC) when it doesn't."""
+    if not respect_send_window:
+        return candidate.astimezone(timezone.utc)
+    return roll_forward_into_window(
+        candidate, send_days=send_days, send_start_hour=send_start_hour,
+        send_end_hour=send_end_hour, tz_name=tz_name,
+    )

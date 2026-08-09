@@ -199,6 +199,40 @@ class CampaignLeadStatusEnum(str, enum.Enum):
     PAUSED = "paused"
 
 
+class CampaignStepRunStatusEnum(str, enum.Enum):
+    """
+    Per-(lead, step) execution state for the autonomous campaign engine.
+
+    This is the persistent job state the scheduler reads and writes: one row
+    per CampaignLead x SequenceStep (uniquely constrained), so a redelivered
+    Celery task, an overlapping beat tick, or a process restart mid-step can
+    never send the same sequence step twice. The values double as the
+    campaign monitor's timeline (`scheduled -> processing -> ai_processing ->
+    email_generated -> sending -> sent`).
+    """
+
+    SCHEDULED = "scheduled"
+    PROCESSING = "processing"
+    AI_PROCESSING = "ai_processing"
+    EMAIL_GENERATED = "email_generated"
+    SENDING = "sending"
+    SENT = "sent"
+    AWAITING_APPROVAL = "awaiting_approval"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+#: Step-run states that mean "this step is finished, never run it again".
+TERMINAL_STEP_RUN_STATUSES: frozenset[str] = frozenset(
+    {
+        CampaignStepRunStatusEnum.SENT.value,
+        CampaignStepRunStatusEnum.SKIPPED.value,
+        CampaignStepRunStatusEnum.CANCELLED.value,
+    }
+)
+
+
 # ─── Communication ───────────────────────────────────────────────────────────
 
 

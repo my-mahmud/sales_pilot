@@ -273,8 +273,19 @@ class EmailSendingService:
             raise RecipientSuppressedError(suppressed_reason)
 
         # Daily send limit — defer to the next window rather than fail outright.
-        limit = await self.sender_settings.daily_send_limit(email.organization_id)
-        sent_today = await self.emails.count_sent_today(email.organization_id)
+        # Scoped to the mailbox this email will actually go through when one is
+        # pinned (a campaign's configured mailbox, or a manually chosen one):
+        # with several mailboxes connected, an org-wide count would let one
+        # busy mailbox exhaust the quota of every other, and would silently
+        # ignore each mailbox's own provider limit.
+        pinned_mailbox_id = (email.personalization_data or {}).get("sender_mailbox_id")
+        if pinned_mailbox_id:
+            mailbox_uuid = uuid.UUID(pinned_mailbox_id)
+            limit = await self.sender_settings.mailbox_daily_send_limit(email.organization_id, mailbox_uuid)
+            sent_today = await self.emails.count_sent_today_for_mailbox(email.organization_id, mailbox_uuid)
+        else:
+            limit = await self.sender_settings.daily_send_limit(email.organization_id)
+            sent_today = await self.emails.count_sent_today(email.organization_id)
         if sent_today >= limit:
             organization = await self.organizations.get_by_id(email.organization_id)
             next_slot = self._next_send_window_start(organization.timezone if organization else "UTC")
@@ -340,6 +351,21 @@ class EmailSendingService:
         credentials = await self.sender_settings.resolve_credentials(
             email.organization_id, mailbox_id=uuid.UUID(sender_mailbox_id) if sender_mailbox_id else None
         )
+        if sender_mailbox_id is None:
+            # Stamp the mailbox this send actually resolved to, so Mailbox
+            # Daily Activity can attribute it. Without this, only explicitly
+            # routed emails would ever appear in a mailbox's counters and a
+            # single-mailbox org's activity view would read zero across the
+            # board. (Nothing is stamped when the send falls through to the
+            # platform-level SMTP env fallback — there is no mailbox to
+            # attribute it to.)
+            resolved_mailbox = await self.sender_settings.resolve_default_mailbox(email.organization_id)
+            if resolved_mailbox is not None:
+                sender_mailbox_id = str(resolved_mailbox.id)
+                await self.emails.update(
+                    email,
+                    {"personalization_data": {**(email.personalization_data or {}), "sender_mailbox_id": sender_mailbox_id}},
+                )
         if credentials is None:
             if email.ai_generated:
                 from app.services.billing.entitlement_service import EntitlementService
@@ -437,7 +463,10 @@ class EmailSendingService:
             # circular import (campaigns services call back into this one).
             from app.services.campaigns.campaign_scheduler_service import CampaignSchedulerService
 
-            await CampaignSchedulerService(self.db).advance_after_send(email.campaign_lead_id)
+            # `email.id` lets the scheduler close out this step's
+            # CampaignStepRun (status SENT + sent_at) before computing the
+            # next step — the monitor's "Email Sent" row comes from here.
+            await CampaignSchedulerService(self.db).advance_after_send(email.campaign_lead_id, email.id)
 
         return await self.require_email(email.id, email.organization_id)
 
@@ -504,7 +533,12 @@ class EmailSendingService:
 
     async def _resolve_send_window(
         self, email: Email
-    ) -> tuple[list[str], int, int, str]:
+    ) -> tuple[list[str], int, int, str] | None:
+        """The window this email must land in, or `None` when it is exempt —
+        a campaign with `respect_send_window=False` runs a precisely-timed
+        autonomous sequence whose steps are minutes apart, so applying
+        business hours to it would hold every step past 17:00 until the next
+        morning and break the schedule the operator explicitly set."""
         if email.campaign_lead_id:
             campaign = await self.db.scalar(
                 select(Campaign)
@@ -512,6 +546,8 @@ class EmailSendingService:
                 .where(CampaignLead.id == email.campaign_lead_id)
             )
             if campaign is not None:
+                if not campaign.respect_send_window:
+                    return None
                 return (campaign.send_days or _DEFAULT_SEND_DAYS, campaign.send_start_hour, campaign.send_end_hour, campaign.timezone)
         settings = get_settings()
         organization = await self.organizations.get_by_id(email.organization_id)
@@ -521,7 +557,10 @@ class EmailSendingService:
         )
 
     async def _within_send_window(self, email: Email, organization) -> bool:
-        send_days, start_hour, end_hour, tz_name = await self._resolve_send_window(email)
+        window = await self._resolve_send_window(email)
+        if window is None:
+            return True
+        send_days, start_hour, end_hour, tz_name = window
         try:
             tz = ZoneInfo(tz_name or "UTC")
         except Exception:  # noqa: BLE001

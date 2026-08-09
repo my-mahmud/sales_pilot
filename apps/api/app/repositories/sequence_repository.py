@@ -71,6 +71,25 @@ class SequenceRepository:
         )
         return list(result)
 
+    async def get_first_step(self, campaign_id: uuid.UUID, organization_id: uuid.UUID) -> SequenceStep | None:
+        """The campaign's step 1 — the step activation primes a freshly
+        enrolled lead onto. Resolved through the campaign's first active
+        sequence, mirroring `get_first_active`'s "one active sequence per
+        campaign in V1" convention."""
+        return await self.db.scalar(
+            select(SequenceStep)
+            .join(Sequence, Sequence.id == SequenceStep.sequence_id)
+            .options(selectinload(SequenceStep.email_template))
+            .where(
+                Sequence.campaign_id == campaign_id,
+                Sequence.organization_id == organization_id,
+                Sequence.is_active.is_(True),
+                SequenceStep.is_active.is_(True),
+            )
+            .order_by(Sequence.created_at, SequenceStep.step_order)
+            .limit(1)
+        )
+
     async def get_next_step(self, sequence_id: uuid.UUID, after_step_order: int) -> SequenceStep | None:
         """The next active step strictly after `after_step_order`, by
         ascending order — used by the scheduler to advance a CampaignLead."""

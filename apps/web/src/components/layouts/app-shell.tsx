@@ -63,6 +63,8 @@ import { useMarkAllNotificationsRead, useMarkNotificationRead } from "@/features
 import { useNotifications } from "@/features/notifications/hooks/use-notifications";
 import { useUnreadNotificationCount } from "@/features/notifications/hooks/use-unread-notification-count";
 import type { NotificationResponse } from "@/features/notifications/types";
+import type { OrganizationResponse } from "@/features/auth/types";
+import { getMediaUrl } from "@/lib/api/client";
 import { getInitials } from "@/lib/utils";
 
 type NavEntry =
@@ -159,6 +161,34 @@ function UnreadCountBadge({ count }: { count: number }): React.ReactElement | nu
       aria-hidden="true"
     >
       {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
+/** The tenant's brand in the header: uploaded logo (Settings → Organization)
+ * with the org name beside it, falling back to the org initials while the
+ * image loads or when no logo has been uploaded. `logo_url` rides along on
+ * `/auth/me`, so it re-renders as soon as the logo upload refreshes the auth
+ * store — no extra request here. */
+function OrganizationBrand({ organization }: { organization: OrganizationResponse | null }): React.ReactElement | null {
+  if (!organization) return null;
+
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <Avatar
+        size="xs"
+        className="rounded-md"
+        src={getMediaUrl(organization.logo_url)}
+        alt={`${organization.name} logo`}
+        fallback={
+          organization.logo_url ? (
+            <Building2 className="size-3.5" />
+          ) : (
+            getInitials(organization.name)
+          )
+        }
+      />
+      <span className="truncate text-body-sm font-medium text-foreground">{organization.name}</span>
     </span>
   );
 }
@@ -300,7 +330,7 @@ export function AppShell({ children }: { children: ReactNode }): React.ReactElem
         <Sidebar>
           <SidebarHeader>
             <Link href="/dashboard">
-              <Logo size="md" />
+              <Logo size="lg" />
             </Link>
           </SidebarHeader>
           <SidebarContent>
@@ -323,7 +353,7 @@ export function AppShell({ children }: { children: ReactNode }): React.ReactElem
                 className="lg:hidden"
                 onClick={() => setMobileNavOpen(true)}
               />
-              <span className="text-body-sm text-muted-foreground">{organization?.name}</span>
+              <OrganizationBrand organization={organization} />
             </>
           }
           right={
@@ -371,7 +401,7 @@ export function AppShell({ children }: { children: ReactNode }): React.ReactElem
           </VisuallyHidden>
           <div className="flex h-16 items-center border-b border-border px-4">
             <Link href="/dashboard">
-              <Logo size="md" />
+              <Logo size="lg" />
             </Link>
           </div>
           <div className="p-3">

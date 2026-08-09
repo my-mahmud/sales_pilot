@@ -38,6 +38,17 @@ _LEAD_TERMINAL_STATUSES = {
 }
 
 
+#: Every lifecycle status at or past REPLIED, as raw values — the SQL-side
+#: counterpart to `has_reached(status, LeadStatusEnum.REPLIED)` for reads that
+#: need "did this lead reply" as an `IN (...)` predicate instead of a per-row
+#: Python call (e.g. the Mailbox Daily Activity reply counter). Derived from
+#: `_LEAD_LIFECYCLE_ORDER` so it can never drift out of step with it.
+REPLIED_OR_LATER: tuple[str, ...] = tuple(
+    status.value
+    for status in _LEAD_LIFECYCLE_ORDER[_LEAD_LIFECYCLE_ORDER.index(LeadStatusEnum.REPLIED):]
+)
+
+
 def has_reached(current: str, milestone: LeadStatusEnum) -> bool:
     """Whether `current` has reached at least `milestone` in the lifecycle —
     the Campaigns module's auto-stop and conditional-skip logic reuse this

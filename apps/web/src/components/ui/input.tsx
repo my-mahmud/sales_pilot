@@ -9,15 +9,15 @@ export const inputVariants = cva(
     "transition-all duration-fast ease-standard",
     "file:border-0 file:bg-transparent file:text-body-sm file:font-medium",
     "hover:bg-muted/70",
-    "focus-visible:!outline-none focus-visible:bg-card focus-visible:ring-4",
+    
     "disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-70 disabled:hover:bg-muted",
   ].join(" "),
   {
     variants: {
       state: {
-        default: "border-transparent focus-visible:border-ring focus-visible:ring-ring/10",
-        success: "border-success bg-card hover:bg-card focus-visible:border-success focus-visible:ring-success/10",
-        error: "border-danger bg-card hover:bg-card focus-visible:border-danger focus-visible:ring-danger/10",
+        default: "border-transparent  ",
+        success: "border-success bg-card hover:bg-card  ",
+        error: "border-danger bg-card hover:bg-card  ",
       },
       size: {
         sm: "h-8 px-2.5 text-body-sm",

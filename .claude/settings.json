@@ -30,7 +30,11 @@
       "Bash(chromium-cli)",
       "Read(//c/ProgramData/chocolatey/bin/**)",
       "Bash(where npx *)",
-      "Bash(npx --yes playwright@1.49.1 install chromium --with-deps)"
+      "Bash(npx --yes playwright@1.49.1 install chromium --with-deps)",
+      "Bash(python -c \"import app.main\")",
+      "Bash(python -V)",
+      "Bash(python -c \"import uvicorn,fastapi;print\\('uvicorn',uvicorn.__version__\\)\")",
+      "Bash(python -c \"import app.main; print\\('main ok', app.main.app\\)\")"
     ]
   }
 }
