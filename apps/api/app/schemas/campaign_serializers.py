@@ -64,6 +64,7 @@ def serialize_campaign(
         send_end_hour=campaign.send_end_hour,
         requires_approval=get_requires_approval(campaign),
         respect_send_window=campaign.respect_send_window,
+        autonomous_replies=campaign.autonomous_replies,
         scheduled_start_at=campaign.scheduled_start_at,
         sender_mailbox_id=str(campaign.sender_mailbox_id) if campaign.sender_mailbox_id else None,
         max_retries=campaign.max_retries,

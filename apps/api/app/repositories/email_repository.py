@@ -67,6 +67,46 @@ class EmailRepository:
             .limit(1)
         )
 
+    async def list_thread_message_ids(
+        self, conversation_id: uuid.UUID, *, exclude_email_id: uuid.UUID | None = None
+    ) -> list[str]:
+        """Every provider `Message-ID` already dispatched in this thread,
+        oldest first — the raw material for an outgoing send's `References`
+        header (see `EmailSendingService._resolve_thread_headers`).
+
+        Rows without an `external_message_id` are excluded because they never
+        reached a provider (still a draft, or the send failed), so no mail
+        client anywhere has ever seen that id and referencing it would break
+        the chain rather than extend it."""
+        query = (
+            select(Email.external_message_id)
+            .where(Email.conversation_id == conversation_id, Email.external_message_id.is_not(None))
+            .order_by(Email.created_at.asc())
+        )
+        if exclude_email_id is not None:
+            query = query.where(Email.id != exclude_email_id)
+        return list(await self.db.scalars(query))
+
+    async def find_by_thread_reference(self, message_ids: list[str]) -> Email | None:
+        """Resolves an inbound reply's `In-Reply-To`/`References` header values
+        back to the Email they answer — the most reliable attribution signal
+        available, since these ids were minted by this system at send time.
+
+        Unscoped by organization for the same reason as
+        `get_by_external_message_id`: the caller is the inbound mail pipeline
+        deciding *which* tenant a reply belongs to, so it cannot filter by an
+        organization it has not yet determined. The match itself is the proof
+        of tenancy — the id is a server-generated secret-length token, not
+        anything the sender could forge into another tenant's thread."""
+        if not message_ids:
+            return None
+        return await self.db.scalar(
+            select(Email)
+            .where(Email.external_message_id.in_(message_ids))
+            .order_by(Email.created_at.desc())
+            .limit(1)
+        )
+
     async def get_for_update(self, email_id: uuid.UUID, organization_id: uuid.UUID) -> Email | None:
         """Row-locked read for the send path — guards against two concurrent
         requests (or a request racing the scheduler) double-sending the same

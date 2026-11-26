@@ -71,6 +71,9 @@ export interface MessageResponse {
   body_html: string | null;
   received_at: string;
   is_read: boolean;
+  /** The Email this reply answers, resolved from its RFC 5322 threading
+   * headers — null when the reply carried no usable header chain. */
+  in_reply_to_email_id: string | null;
   reply_classification: string | null;
   ai_suggested_action: string | null;
   ai_confidence: number | null;

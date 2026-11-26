@@ -36,6 +36,7 @@ async def track_open(
         await EmailTrackingService(db).record_open(
             tracking_pixel_id, ip_address=request.client.host if request.client else None,
             user_agent=request.headers.get("user-agent"),
+            referer=request.headers.get("referer"),
         )
     except Exception:  # noqa: BLE001 — the pixel response must never fail, whatever went wrong recording it
         pass

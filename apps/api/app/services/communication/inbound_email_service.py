@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.exceptions.errors import NotFoundError, ValidationError
+from app.exceptions.errors import NotFoundError
 from app.models.ai.models import AIJob
 from app.models.communication.models import Conversation, Message
 from app.models.crm.models import Lead
@@ -43,7 +43,7 @@ from app.repositories.notification_repository import NotificationRepository
 from app.repositories.organization_repository import OrganizationRepository
 from app.schemas.leads import LeadCreateRequest, LeadUpdateRequest
 from app.services.ai.ai_job_service import AIJobService
-from app.services.communication.inbound_parser import ParsedInboundEmail, parse_inbound_payload
+from app.services.communication.inbound_parser import ParsedInboundEmail, parse_inbound_payload  # noqa: F401
 from app.services.lead_service import LeadService
 from app.services.lead_status_resolver import next_lead_status
 from app.services.lead_suppression import suppress_lead
@@ -76,27 +76,54 @@ class InboundEmailService:
     # ─── Ingestion ──────────────────────────────────────────────────────────────
 
     async def ingest_reply(self, provider: str, payload: dict) -> Message | None:
-        parsed = parse_inbound_payload(provider, payload)
+        return await self.ingest_parsed_reply(parse_inbound_payload(provider, payload))
 
+    async def ingest_parsed_reply(self, parsed: ParsedInboundEmail) -> Message | None:
+        """The single ingestion path, shared by every inbound transport — the
+        IMAP poller and the provider webhook both land here with an already
+        parsed message, so tenant resolution, threading, de-duplication and
+        classification behave identically no matter how the mail arrived."""
         if parsed.external_message_id:
             existing = await self.messages.get_by_external_message_id(parsed.external_message_id)
             if existing is not None:
-                return existing  # redelivered webhook — idempotent no-op
+                return existing  # already ingested — idempotent no-op
 
-        resolution = await self._resolve_organization_and_lead(parsed)
+        # Resolve the exact Email this is a reply to BEFORE anything else.
+        # Everything downstream (which tenant, which lead, which conversation)
+        # is derived from this when it succeeds, because the Message-IDs it
+        # matches on were minted by this system at send time and are the only
+        # signal a mail client cannot get wrong.
+        replied_to_email = await self._resolve_replied_to_email(parsed)
+
+        resolution = await self._resolve_organization_and_lead(parsed, replied_to_email)
         if resolution is None:
             logger.warning("inbound_reply_unresolvable_tenant", to_email=parsed.to_email)
             return None  # cannot attribute this to any tenant — nothing valid to store it under
 
         organization_id, lead, is_matched = resolution
 
-        conversation = await self.conversations.get_open_for_lead(lead.id, organization_id)
+        # Prefer the thread the original email already belongs to. Falling
+        # straight to "any open conversation for this lead" (as this did
+        # before) silently merged replies from two different campaigns into
+        # one thread, and started a brand-new conversation whenever the
+        # lead's existing one had been closed — both of which the spec calls
+        # out as forbidden.
+        conversation = None
+        if replied_to_email is not None and replied_to_email.conversation_id:
+            conversation = await self.conversations.get_by_id(
+                replied_to_email.conversation_id, organization_id
+            )
+        if conversation is None:
+            conversation = await self.conversations.get_open_for_lead(lead.id, organization_id)
         if conversation is None:
             conversation = await self.conversations.create(
                 organization_id=organization_id, lead_id=lead.id, subject=parsed.subject, is_active=True,
             )
 
-        in_reply_to_email_id = await self._resolve_in_reply_to(conversation, parsed)
+        in_reply_to_email_id = (
+            replied_to_email.id if replied_to_email is not None
+            else await self._resolve_in_reply_to(conversation, parsed)
+        )
 
         message = await self.messages.create(
             organization_id=organization_id, conversation_id=conversation.id, lead_id=lead.id,
@@ -108,6 +135,13 @@ class InboundEmailService:
             ai_suggested_action=None if is_matched else "Unmatched sender — review and link to the correct lead.",
         )
         await self.conversations.touch(conversation)
+
+        # The original email's own lifecycle advances to REPLIED here, and
+        # only here — via the same append-only EmailEvent ledger every other
+        # status transition goes through, so the timeline reads
+        # sent → (delivered) → opened → replied off one source of truth.
+        if replied_to_email is not None:
+            await self._record_replied_event(replied_to_email, message)
 
         try:
             system_actor = await resolve_org_owner(self.db, organization_id)
@@ -133,16 +167,103 @@ class InboundEmailService:
         await self._notify_owner(organization_id, lead, message)
         await self.db.commit()
 
-        if is_matched:
+        if parsed.auto_response_type:
+            # An out-of-office autoresponder or a bounce notification is not
+            # the prospect speaking, so it must not consume an LLM call or
+            # drive automation. It is still stored and shown — the operator
+            # needs to see that the address is on vacation or dead — but it
+            # is labelled at ingest rather than guessed at by the classifier.
+            await self._apply_auto_response_classification(organization_id, message, parsed.auto_response_type)
+        elif is_matched:
             await self._trigger_classification(organization_id, lead, message)
 
         return message
 
-    async def _resolve_organization_and_lead(self, parsed: ParsedInboundEmail) -> tuple[uuid.UUID, Lead, bool] | None:
-        # Primary: the most recent Email we sent FROM the address this
-        # reply arrived AT and TO the address this reply arrived FROM —
-        # resolves both the organization and the lead in one step, exactly
-        # how a real reply-in-thread works.
+    async def _resolve_replied_to_email(self, parsed: ParsedInboundEmail):
+        """The Email this reply answers, resolved from RFC 5322 threading
+        headers alone.
+
+        `In-Reply-To` names the immediate parent and is checked first;
+        `References` (newest last) is the fallback for clients that omit
+        `In-Reply-To` or that reply to an older message in the chain. Both
+        contain Message-IDs this system generated at send time, which makes
+        this attribution exact — unlike address matching, it cannot confuse
+        two campaigns running to the same person, and it still works when the
+        prospect replies from a different address than the one we mailed."""
+        # `In-Reply-To` is tried alone first, and only then `References`.
+        # Merging them into one lookup would let the most recent email in the
+        # chain win over the message the prospect was actually looking at when
+        # they hit reply — which is exactly the distinction `In-Reply-To`
+        # exists to express.
+        if parsed.in_reply_to:
+            matched = await self.emails.find_by_thread_reference([parsed.in_reply_to])
+            if matched is not None:
+                return matched
+        if parsed.references:
+            return await self.emails.find_by_thread_reference(list(parsed.references))
+        return None
+
+    async def _record_replied_event(self, replied_to_email, message: Message) -> None:
+        from app.models.enums import EmailEventTypeEnum
+        from app.repositories.email_event_repository import EmailEventRepository
+        from app.services.email.email_status_resolver import next_status
+
+        events = EmailEventRepository(self.db)
+        # `provider_event_id` is keyed on the *inbound* message id, so the
+        # unique constraint on that column makes a re-ingested reply (a retry,
+        # an overlapping poll) a no-op instead of a second REPLIED event.
+        _event, was_created = await events.create_idempotent_by_provider_event_id(
+            organization_id=replied_to_email.organization_id,
+            email_id=replied_to_email.id,
+            event_type=EmailEventTypeEnum.REPLIED.value,
+            provider_event_id=f"reply:{message.external_message_id or message.id}",
+            provider="inbound",
+            occurred_at=message.received_at or datetime.now(timezone.utc),
+            metadata_={"message_id": str(message.id)},
+        )
+        if not was_created:
+            return
+        new_status = next_status(replied_to_email.current_status, EmailEventTypeEnum.REPLIED)
+        if new_status != replied_to_email.current_status:
+            replied_to_email.current_status = new_status
+            await self.db.flush()
+
+    async def _apply_auto_response_classification(
+        self, organization_id: uuid.UUID, message: Message, auto_response_type: str
+    ) -> None:
+        classification = (
+            ReplyClassificationEnum.NOT_INTERESTED if auto_response_type == "bounce"
+            else ReplyClassificationEnum.OUT_OF_OFFICE
+        )
+        await self.messages.update(
+            message,
+            {
+                "reply_classification": classification.value,
+                "ai_suggested_action": "Automated response — no prospect action implied.",
+                "ai_classified_at": datetime.now(timezone.utc),
+            },
+        )
+        await self.audit_log.record(
+            organization_id=organization_id, actor_id=None, actor_email=None,
+            action=AuditActionEnum.UPDATE, resource_type="message", resource_id=message.id,
+            changes={"event": "reply_classified_auto_response", "auto_response_type": auto_response_type},
+        )
+        await self.db.commit()
+
+    async def _resolve_organization_and_lead(
+        self, parsed: ParsedInboundEmail, replied_to_email=None
+    ) -> tuple[uuid.UUID, Lead, bool] | None:
+        # Strongest signal first: the reply quotes the Message-ID of an email
+        # we sent, so both the tenant and the lead follow directly from that
+        # row with no inference at all.
+        if replied_to_email is not None:
+            lead = await self.leads.get_by_id(replied_to_email.lead_id, replied_to_email.organization_id)
+            if lead is not None:
+                return replied_to_email.organization_id, lead, True
+
+        # Next: the most recent Email we sent FROM the address this reply
+        # arrived AT and TO the address this reply arrived FROM — covers
+        # clients that strip threading headers.
         matched_email = await self.emails.find_correspondence(parsed.from_email, parsed.to_email)
         if matched_email is not None:
             lead = await self.leads.get_by_id(matched_email.lead_id, matched_email.organization_id)
@@ -262,12 +383,43 @@ class InboundEmailService:
             if actor is not None:
                 await self._apply_classification_side_effects(lead, classification, actor)
 
+        if lead is not None:
+            # The timeline needs "AI classified reply: Interested" as its own
+            # entry — it is a real event with its own timestamp, distinct
+            # from the reply arriving.
+            await self.activities.record(
+                organization_id=organization_id, lead_id=lead.id, actor_id=None,
+                activity_type=ActivityTypeEnum.REPLY_CLASSIFIED,
+                summary=f"AI classified reply: {classification.value.replace('_', ' ')}"
+                + (f" ({confidence:.0%} confidence)" if isinstance(confidence, (int, float)) else ""),
+            )
+
         await self.audit_log.record(
             organization_id=organization_id, actor_id=None, actor_email=None,
             action=AuditActionEnum.UPDATE, resource_type="message", resource_id=message.id,
             changes={"event": "reply_classified_ai", "classification": classification.value, "confidence": confidence},
         )
         await self.db.commit()
+
+        await self._maybe_start_reply_automation(organization_id, message.id, classification)
+
+    async def _maybe_start_reply_automation(
+        self, organization_id: uuid.UUID, message_id: uuid.UUID, classification: ReplyClassificationEnum
+    ) -> None:
+        """Hands an interested reply to the meeting automation, on the worker
+        rather than inline — availability lookup, AI generation and an SMTP
+        send together take far too long to hold this path open, and the
+        automation must survive this process exiting."""
+        from app.services.communication.reply_automation_service import AUTOMATION_CLASSIFICATIONS
+
+        if classification not in AUTOMATION_CLASSIFICATIONS:
+            return  # not interested / follow-up / spam — nothing to propose, campaign logic handles the rest
+
+        from app.workers.inbox_tasks import process_interested_reply
+
+        process_interested_reply.apply_async(
+            args=[str(organization_id), str(message_id)], queue="inbox"
+        )
 
     async def reclassify_message(
         self, organization_id: uuid.UUID, message_id: uuid.UUID, *, classification: ReplyClassificationEnum, actor: User

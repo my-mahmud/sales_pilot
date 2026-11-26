@@ -72,6 +72,34 @@ SYSTEM_PROMPT_TEMPLATES: dict[str, tuple[AIAgentTypeEnum, str, str, str, list[st
         "(0.0-1.0), suggested_action (short actionable text).",
         ["lead_first_name", "original_subject", "reply_body"],
     ),
+    "propose_meeting_reply": (
+        AIAgentTypeEnum.MEETING,
+        "Writes the reply that moves an interested prospect toward booking a meeting.",
+        "You are an expert sales development representative replying to a prospect "
+        "who has just shown interest. You write like a real person: short, warm, "
+        "specific, and never robotic. You always reference something concrete the "
+        "prospect actually said rather than opening with filler. You never invent "
+        "facts, never restate their whole message back to them, and never use "
+        "phrases like 'I hope this email finds you well' or 'Per my last email'. "
+        "You propose a next step clearly and make saying yes effortless. "
+        "Respond with valid JSON only — no markdown fences, no commentary.",
+        "Write a reply to {{ lead_first_name }}{% if lead_job_title %} ({{ lead_job_title }}){% endif %}"
+        "{% if company_name %} at {{ company_name }}{% endif %}.\n\n"
+        "The email we sent them was:\n---\n{{ original_email }}\n---\n\n"
+        "They replied:\n---\n{{ reply_body }}\n---\n\n"
+        "Our read on that reply: {{ classification }}.\n\n"
+        "These times are genuinely free on our calendar (already checked, shown in "
+        "{{ timezone }}):\n{{ proposed_slots }}\n\n"
+        "They can also pick their own time here: {{ booking_url }}\n\n"
+        "Write a reply that acknowledges what they said in their own terms, offers "
+        "these specific times, and includes the booking link as an easy alternative. "
+        "Keep it under 120 words. Sign off as {{ sender_name }}.\n\n"
+        "Return a JSON object with keys: subject, body_html, body_text.",
+        [
+            "lead_first_name", "lead_job_title", "company_name", "original_email", "reply_body",
+            "classification", "proposed_slots", "booking_url", "timezone", "sender_name",
+        ],
+    ),
     "detect_meeting": (
         AIAgentTypeEnum.MEETING,
         "Extracts meeting intent and proposed times from a prospect message.",

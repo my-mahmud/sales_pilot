@@ -20,6 +20,12 @@ import {
 const CALENDAR_ERROR_MESSAGES: Record<string, string> = {
   not_configured: "Google Calendar is not configured for this workspace yet — contact your administrator.",
   connection_failed: "We couldn't connect your Google Calendar. Please try again.",
+  // The user pressed Cancel on Google's consent screen — a normal choice, not
+  // a failure, so it reads differently from the cases above.
+  access_denied: "You cancelled the Google sign-in, so nothing was connected.",
+  // The signed `state` was missing, expired, or didn't verify. Almost always a
+  // stale/bookmarked callback URL or a consent screen left open too long.
+  invalid_state: "That connection link expired. Start again from Connect Google Calendar.",
 };
 
 export function CalendarIntegrationPanel(): React.ReactElement {

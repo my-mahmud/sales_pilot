@@ -6,11 +6,33 @@ rather than the OAuth library directly, mirroring `llm_client.py`'s
 single-dispatch-point shape for provider SDKs.
 """
 
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+import structlog
+
 from app.core.config import get_settings
 from app.exceptions.errors import CalendarProviderError
+
+# `oauthlib` treats ANY difference between the scopes requested and the
+# scopes Google returns in the token response as a fatal error
+# (`Warning: Scope has changed from ... to ...`). Google routinely returns a
+# superset: it expands `openid`, and it echoes back every scope the account
+# has already granted this OAuth client from earlier consents. The result was
+# that connecting worked on a pristine Google account and failed permanently
+# on any account that had ever authorized this client before — surfacing to
+# the user only as the generic "connection_failed" the callback redirects to.
+#
+# Relaxing the check is the documented remedy and is safe here because we do
+# not trust the returned scope list for authorization decisions: the token is
+# only ever used against Calendar endpoints, and Google enforces the real
+# grant server-side regardless of what this library thinks was requested.
+# Set at import time, before any `Flow` is constructed, since oauthlib reads
+# it from the environment at validation time.
+os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
+
+logger = structlog.get_logger(__name__)
 
 # calendar.events + calendar.freebusy per the module spec; userinfo.email
 # (+ openid, which Google implicitly requires alongside it) is additive —
@@ -35,9 +57,16 @@ class GoogleTokenSet:
 
 def _require_configured() -> None:
     settings = get_settings()
-    if not settings.google_calendar_client_id or not settings.google_calendar_client_secret:
+    missing = []
+    if not settings.google_calendar_client_id:
+        missing.append("GOOGLE_CALENDAR_CLIENT_ID")
+    if not settings.google_calendar_client_secret:
+        missing.append("GOOGLE_CALENDAR_CLIENT_SECRET")
+    if not settings.google_calendar_redirect_uri:
+        missing.append("GOOGLE_CALENDAR_REDIRECT_URI")
+    if missing:
         raise CalendarProviderError(
-            "Google Calendar is not configured on this server. Set GOOGLE_CALENDAR_CLIENT_ID/SECRET."
+            "Google Calendar is not configured on this server. Set " + "/".join(missing) + "."
         )
 
 
@@ -65,7 +94,13 @@ def build_authorization_url(state: str) -> str:
     flow.redirect_uri = get_settings().google_calendar_redirect_uri
     authorization_url, _ = flow.authorization_url(
         access_type="offline",
-        include_granted_scopes="true",
+        # `include_granted_scopes="true"` is deliberately NOT set. Incremental
+        # authorization makes Google mint a token carrying every scope the
+        # account previously granted this client, which is exactly the
+        # superset that trips oauthlib's scope-equality check (see the
+        # OAUTHLIB_RELAX_TOKEN_SCOPE note at the top of this module). This
+        # integration only ever needs its own four scopes, so asking for
+        # precisely those keeps the request and the grant in step.
         prompt="consent",  # forces a refresh_token on every (re)connect, not just the first
     )
     return authorization_url
@@ -82,6 +117,12 @@ def exchange_code_for_tokens(code: str) -> GoogleTokenSet:
     try:
         flow.fetch_token(code=code)
     except Exception as exc:  # noqa: BLE001 — uniform provider-error boundary
+        # Logged in full before being narrowed to a user-facing message:
+        # the raw text here is the only place the actual cause (redirect_uri
+        # mismatch, invalid_client, expired code, scope disagreement) is
+        # visible, and losing it is what made this failure so hard to
+        # diagnose from the "connection_failed" redirect alone.
+        logger.warning("google_calendar_token_exchange_failed", error=str(exc), error_type=type(exc).__name__)
         raise CalendarProviderError(f"Google Calendar authorization failed: {exc}") from exc
 
     creds = flow.credentials

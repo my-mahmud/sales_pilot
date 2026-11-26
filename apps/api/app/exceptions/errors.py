@@ -161,6 +161,18 @@ class EmailSendError(AppError):
     default_message = "The email could not be sent."
 
 
+class InboundMailError(AppError):
+    """Uniform wrapper for every inbound-retrieval failure, mirroring
+    `EmailSendError`'s role on the outbound side — raised only by
+    `app.services.communication.imap_client` so the polling service has one
+    exception type to base retry/backoff on and never branches on
+    `imaplib`/socket/TLS specifics itself."""
+
+    status_code = 502
+    error_code = "inbound_mail_error"
+    default_message = "Inbound mail could not be retrieved."
+
+
 # ─── Calendar / meeting scheduling ─────────────────────────────────────────────
 
 class CalendarProviderError(AppError):

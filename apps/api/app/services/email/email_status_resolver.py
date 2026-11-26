@@ -21,6 +21,10 @@ _LIFECYCLE_ORDER: list[EmailStatusEnum] = [
     EmailStatusEnum.DELIVERED,
     EmailStatusEnum.OPENED,
     EmailStatusEnum.CLICKED,
+    # A reply is the strongest engagement signal there is, so it sits at the
+    # top of the ladder: once a prospect has written back, a later stray open
+    # or click of the same email must not drag the row's status backwards.
+    EmailStatusEnum.REPLIED,
 ]
 _TERMINAL_STATUSES = {EmailStatusEnum.BOUNCED, EmailStatusEnum.FAILED, EmailStatusEnum.SPAM}
 
@@ -33,6 +37,7 @@ _EVENT_TARGET_STATUS: dict[EmailEventTypeEnum, EmailStatusEnum] = {
     EmailEventTypeEnum.DELIVERED: EmailStatusEnum.DELIVERED,
     EmailEventTypeEnum.OPENED: EmailStatusEnum.OPENED,
     EmailEventTypeEnum.CLICKED: EmailStatusEnum.CLICKED,
+    EmailEventTypeEnum.REPLIED: EmailStatusEnum.REPLIED,
     EmailEventTypeEnum.BOUNCED: EmailStatusEnum.BOUNCED,
     EmailEventTypeEnum.COMPLAINED: EmailStatusEnum.SPAM,
     EmailEventTypeEnum.FAILED: EmailStatusEnum.FAILED,

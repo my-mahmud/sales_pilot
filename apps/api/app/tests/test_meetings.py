@@ -27,6 +27,7 @@ from app.models.identity.models import Role
 from app.models.remaining_domains import Integration
 from app.repositories.integration_repository import IntegrationRepository
 from app.security.crypto import decrypt_secret, encrypt_secret
+from app.security.tokens import create_oauth_state_token
 from app.services.calendar.calendar_client import ExternalEventResult
 from app.services.calendar.google_oauth import GoogleTokenSet
 from app.services.calendar.slot_planner import BusyBlock, generate_candidate_slots, is_slot_busy
@@ -224,10 +225,17 @@ async def test_calendar_callback_stores_encrypted_tokens(client: AsyncClient, db
         )
 
     monkeypatch.setattr("app.services.calendar.calendar_integration_service.exchange_code_for_tokens", _stub_exchange)
-    client.cookies.set("google_oauth_state", "matching-state")
+
+    # `state` is now a signed token carrying the connecting user's identity,
+    # not a bare nonce — the callback no longer depends on the session cookie
+    # surviving Google's cross-site redirect. The nonce cookie is still set
+    # and still cross-checked when the browser sends it.
+    nonce = "matching-nonce"
+    state = create_oauth_state_token(_user_id(registration), _org_id(registration), nonce)
+    client.cookies.set("google_oauth_state", nonce)
 
     response = await client.get(
-        "/api/v1/integrations/google-calendar/callback", params={"code": "fake-code", "state": "matching-state"},
+        "/api/v1/integrations/google-calendar/callback", params={"code": "fake-code", "state": state},
         follow_redirects=False,
     )
     assert response.status_code in (302, 307)
@@ -250,19 +258,39 @@ async def test_calendar_callback_stores_encrypted_tokens(client: AsyncClient, db
 
 
 async def test_calendar_callback_rejects_state_mismatch(client: AsyncClient, monkeypatch) -> None:
-    await register_user(client)
+    """A validly-signed state whose nonce disagrees with the cookie is still
+    rejected — the signature proves the token is ours, the nonce proves it
+    belongs to *this* browser's connect attempt."""
+    registration = await register_user(client)
     monkeypatch.setattr(
         "app.services.calendar.calendar_integration_service.exchange_code_for_tokens",
         lambda code: pytest.fail("must not exchange a code when state verification fails"),
     )
-    client.cookies.set("google_oauth_state", "correct-state")
+    state = create_oauth_state_token(_user_id(registration), _org_id(registration), "some-other-nonce")
+    client.cookies.set("google_oauth_state", "correct-nonce")
     response = await client.get(
-        "/api/v1/integrations/google-calendar/callback", params={"code": "fake-code", "state": "wrong-state"},
+        "/api/v1/integrations/google-calendar/callback", params={"code": "fake-code", "state": state},
         follow_redirects=False,
     )
-    assert "calendar_error=connection_failed" in response.headers["location"]
+    assert "calendar_error=invalid_state" in response.headers["location"]
     status_response = await client.get("/api/v1/integrations/google-calendar")
     assert status_response.json()["data"]["is_connected"] is False
+
+
+async def test_calendar_callback_rejects_an_unsigned_state(client: AsyncClient, monkeypatch) -> None:
+    """The signature is what authenticates the state when the cookie is
+    absent, so an attacker-supplied bare string must never be accepted."""
+    await register_user(client)
+    monkeypatch.setattr(
+        "app.services.calendar.calendar_integration_service.exchange_code_for_tokens",
+        lambda code: pytest.fail("must not exchange a code for an unsigned state"),
+    )
+    response = await client.get(
+        "/api/v1/integrations/google-calendar/callback",
+        params={"code": "fake-code", "state": "just-a-guess"},
+        follow_redirects=False,
+    )
+    assert "calendar_error=invalid_state" in response.headers["location"]
 
 
 async def test_disconnect_calendar(client: AsyncClient, db: AsyncSession) -> None:

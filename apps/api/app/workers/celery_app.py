@@ -117,6 +117,13 @@ celery_app.conf.update(
             "task": "metrics.aggregate_email_metrics",
             "schedule": 3600.0,
         },
+        # Inbound reply retrieval. 60s matches the outbound dispatcher's
+        # cadence — a prospect's reply should surface about as fast as a
+        # scheduled send goes out.
+        "poll-inbound-mailboxes": {
+            "task": "inbox.poll_inbound_mailboxes",
+            "schedule": 60.0,
+        },
         "send-meeting-reminders": {
             "task": "meetings.send_reminders",
             "schedule": 900.0,

@@ -159,6 +159,38 @@ def create_booking_token(meeting_id: str, organization_id: str) -> str:
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
+def create_oauth_state_token(user_id: str, organization_id: str, nonce: str) -> str:
+    """The OAuth2 `state` parameter for the Google Calendar connect flow.
+
+    Carries the connecting user's identity as well as the anti-CSRF `nonce`,
+    which is what lets `/callback` attribute the exchanged tokens without
+    depending on the session cookie surviving the round trip through
+    accounts.google.com. That dependency is genuinely fragile: the callback
+    is a cross-site top-level navigation, so whether the cookie is attached
+    is at the mercy of the browser's SameSite treatment and its third-party
+    cookie policy — and when it is dropped, `get_current_user` rejects the
+    request before any handler runs and the connection fails with no usable
+    explanation.
+
+    Signed with `jwt_secret_key` exactly like every other self-describing
+    token here, so identity in the state is server-asserted and cannot be
+    forged by whoever lands on the callback URL. Short-lived: a consent
+    screen is completed in seconds to minutes, never hours."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "organization_id": organization_id,
+        "nonce": nonce,
+        "type": "oauth_state",
+        "iss": settings.jwt_issuer,
+        "iat": now,
+        "exp": now + timedelta(minutes=10),
+        "jti": _new_jti(),
+    }
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
+
+
 def sign_click_url(tracking_pixel_id: str, url: str) -> str:
     """Signs a click-tracking redirect target so `/track/click/{id}` can't be
     used as an open redirector for arbitrary attacker-supplied URLs — reuses

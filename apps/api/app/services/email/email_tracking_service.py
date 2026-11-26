@@ -64,6 +64,36 @@ class OpenResult:
     was_bot_flagged: bool
 
 
+def _is_first_party_fetch(referer: str | None) -> bool:
+    """Whether this pixel request came from SalesPilot's own web UI rather
+    than a recipient's mail client.
+
+    The primary guard against self-inflicted opens is that the tracking
+    pixel is never persisted into `Email.body_html` at all (see
+    `EmailSendingService._attempt_send`), so the CRM has nothing to fetch.
+    This is the backstop for every other way our own HTML can end up in a
+    browser — an operator pasting a rendered email into a preview, an
+    exported thread, a future view that renders a raw wire body. A real mail
+    client fetching a remote image sends either no `Referer` or the mail
+    provider's own, never ours.
+    """
+    if not referer:
+        return False
+    settings = get_settings()
+    own_origins = [origin for origin in (settings.frontend_url, settings.api_base_url) if origin]
+    try:
+        referer_origin = urllib.parse.urlsplit(referer)
+    except ValueError:
+        return False
+    if not referer_origin.scheme or not referer_origin.netloc:
+        return False
+    for origin in own_origins:
+        parsed = urllib.parse.urlsplit(origin.rstrip("/"))
+        if parsed.netloc and parsed.netloc.lower() == referer_origin.netloc.lower():
+            return True
+    return False
+
+
 class EmailTrackingService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -134,9 +164,15 @@ class EmailTrackingService:
 
     # ─── Open tracking ──────────────────────────────────────────────────────────
 
-    async def record_open(self, tracking_pixel_id: str, *, ip_address: str | None, user_agent: str | None) -> None:
+    async def record_open(
+        self, tracking_pixel_id: str, *, ip_address: str | None, user_agent: str | None,
+        referer: str | None = None,
+    ) -> None:
         """Never raises — an invalid/unknown pixel id is a silent no-op so
         the pixel response is never delayed or errored by a lookup miss."""
+        if _is_first_party_fetch(referer):
+            return  # our own UI rendered the pixel, not the recipient's mail client
+
         email = await self.emails.get_by_tracking_pixel_id(tracking_pixel_id)
         if email is None or not email.is_open_tracked:
             return

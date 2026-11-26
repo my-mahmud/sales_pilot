@@ -39,9 +39,11 @@ from app.repositories.email_repository import EmailRepository
 from app.repositories.integration_repository import IntegrationRepository
 from app.schemas.email_sending import CreateSenderMailboxRequest, UpdateSenderMailboxRequest
 from app.security.crypto import decrypt_secret, encrypt_secret
+from app.services.communication.imap_client import test_imap_connection
 from app.services.email.sender_client import test_smtp_connection
 
 _INTEGRATION_TYPE = "smtp"
+_DEFAULT_IMAP_PORTS = {"ssl": 993, "starttls": 143, "none": 143}
 
 
 class EmailSenderSettingsService:
@@ -281,6 +283,22 @@ class EmailSenderSettingsService:
         if payload.daily_send_limit:
             config["daily_send_limit"] = payload.daily_send_limit
 
+        if payload.inbound_enabled:
+            # Verified before saving, exactly like SMTP above: a mailbox
+            # saved with inbound credentials that don't work looks connected
+            # in the UI while silently receiving nothing, which is the worst
+            # possible failure mode for this feature.
+            config.update(
+                await self._verified_imap_config(
+                    imap_host=payload.imap_host, imap_port=payload.imap_port,
+                    imap_encryption=payload.imap_encryption,
+                    imap_username=payload.imap_username or payload.username,
+                    imap_password=payload.imap_password or payload.password,
+                    imap_folder=payload.imap_folder,
+                    store_password=bool(payload.imap_password),
+                )
+            )
+
         if is_default:
             await self._clear_other_defaults(existing, actor=actor)
 
@@ -345,6 +363,41 @@ class EmailSenderSettingsService:
         if "is_active" in set_fields:
             changes["is_active"] = payload.is_active
 
+        inbound_fields = {
+            "inbound_enabled", "imap_host", "imap_port", "imap_encryption",
+            "imap_username", "imap_password", "imap_folder",
+        }
+        if inbound_fields & set_fields:
+            enabled = payload.inbound_enabled if "inbound_enabled" in set_fields else config.get("inbound_enabled")
+            if enabled:
+                stored_password = (
+                    decrypt_secret(config["imap_password_encrypted"])
+                    if config.get("imap_password_encrypted")
+                    else (decrypt_secret(mailbox.access_token_encrypted) if mailbox.access_token_encrypted else None)
+                )
+                config.update(
+                    await self._verified_imap_config(
+                        imap_host=payload.imap_host if "imap_host" in set_fields else config.get("imap_host"),
+                        imap_port=payload.imap_port if "imap_port" in set_fields else config.get("imap_port"),
+                        imap_encryption=(
+                            payload.imap_encryption if "imap_encryption" in set_fields
+                            else config.get("imap_encryption")
+                        ),
+                        imap_username=(
+                            payload.imap_username if "imap_username" in set_fields
+                            else (config.get("imap_username") or config.get("username"))
+                        ),
+                        imap_password=payload.imap_password or stored_password,
+                        imap_folder=payload.imap_folder if "imap_folder" in set_fields else config.get("imap_folder"),
+                        store_password=bool(payload.imap_password),
+                    )
+                )
+            else:
+                # Switching inbound off leaves the connection settings in
+                # place (so re-enabling doesn't mean retyping them) but stops
+                # the poller picking this mailbox up.
+                config["inbound_enabled"] = False
+
         changes["config"] = config
         mailbox = await self.integrations.update(mailbox, changes, updated_by=actor.id)
         await self.audit_log.record(
@@ -379,6 +432,51 @@ class EmailSenderSettingsService:
             changes={"event": "sender_mailbox_deleted", "name": mailbox.name},
         )
         await self.db.commit()
+
+    async def _verified_imap_config(
+        self, *, imap_host: str | None, imap_port: int | None, imap_encryption: str | None,
+        imap_username: str | None, imap_password: str | None, imap_folder: str | None,
+        store_password: bool,
+    ) -> dict[str, Any]:
+        """Probes the IMAP settings and returns the `config` fragment to
+        merge. Raises `ValidationError` (which propagates out before anything
+        is persisted) if the mailbox cannot actually be read."""
+        if not imap_host:
+            raise ValidationError(
+                "An IMAP host is required to receive replies.", errors={"imap_host": ["Required."]}
+            )
+        if not imap_username:
+            raise ValidationError(
+                "An IMAP username is required to receive replies.", errors={"imap_username": ["Required."]}
+            )
+        if not imap_password:
+            raise ValidationError(
+                "An IMAP password is required to receive replies.", errors={"imap_password": ["Required."]}
+            )
+
+        encryption = imap_encryption or "ssl"
+        port = int(imap_port or _DEFAULT_IMAP_PORTS.get(encryption, 993))
+        folder = imap_folder or "INBOX"
+
+        await test_imap_connection(
+            host=imap_host, port=port, username=imap_username, password=imap_password,
+            encryption_type=encryption, folder=folder,
+        )
+
+        fragment: dict[str, Any] = {
+            "inbound_enabled": True,
+            "imap_host": imap_host,
+            "imap_port": port,
+            "imap_encryption": encryption,
+            "imap_username": imap_username,
+            "imap_folder": folder,
+        }
+        if store_password:
+            # Only stored when it differs from the SMTP credential — see
+            # `InboundPollingService._build_client`, which falls back to the
+            # SMTP password when this key is absent.
+            fragment["imap_password_encrypted"] = encrypt_secret(imap_password)
+        return fragment
 
     async def _clear_other_defaults(
         self, mailboxes: list[Integration], *, exclude_id: uuid.UUID | None = None, actor: User

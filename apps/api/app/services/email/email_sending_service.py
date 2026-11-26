@@ -19,6 +19,7 @@ give the outbox UI the same visibility AIJob's retry_count/error_message do.
 """
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -48,8 +49,17 @@ from app.services.lead_service import LeadService
 from app.services.lead_suppression import suppress_lead
 from app.services.system_actor import resolve_org_owner
 
-_UNSENDABLE_STATUSES = {"sent", "delivered", "opened", "clicked", "bounced", "spam"}
+_UNSENDABLE_STATUSES = {"sent", "delivered", "opened", "clicked", "replied", "bounced", "spam"}
 _DEFAULT_SEND_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+
+
+@dataclass(frozen=True)
+class ThreadHeaders:
+    """RFC 5322 threading headers for one outgoing send — see
+    `EmailSendingService._resolve_thread_headers`."""
+
+    in_reply_to: str | None
+    references: list[str]
 
 
 class EmailSendingService:
@@ -383,10 +393,38 @@ class EmailSendingService:
         host, port, username, password, use_tls, encryption_type = credentials
 
         organization = await self.organizations.get_by_id(email.organization_id)
-        final_html, final_text, unsubscribe_url = self._inject_compliance_footer(email, lead, organization)
-        final_html, final_text = await EmailTrackingService(self.db).instrument_content(
-            email, final_html, final_text, unsubscribe_url
+        # Two distinct bodies, and the difference matters a great deal:
+        #
+        #   `stored_*`  — content + compliance footer. This is what gets
+        #                 persisted on the Email row and is therefore what the
+        #                 CRM renders in the lead timeline / inbox thread.
+        #   `wire_*`    — `stored_*` PLUS the open pixel and rewritten
+        #                 click-tracking links. Handed to the SMTP client and
+        #                 never written back to the database.
+        #
+        # Persisting the instrumented body instead (as this did previously)
+        # made every email report itself as OPENED almost immediately: the
+        # stored HTML still carried `<img src=".../track/open/{pixel}.png">`,
+        # and the frontend renders stored bodies through
+        # `sanitizeEmailHtml`, which deliberately allows `img`/`src`. So the
+        # first teammate to open the lead in the CRM fetched the pixel from
+        # their own browser — a genuine, correctly-recorded open event
+        # against a request the recipient never made. Keeping tracking
+        # instrumentation out of the stored body is what makes "opened" mean
+        # the recipient opened it.
+        stored_html, stored_text, unsubscribe_url = self._inject_compliance_footer(email, lead, organization)
+        wire_html, wire_text = await EmailTrackingService(self.db).instrument_content(
+            email, stored_html, stored_text, unsubscribe_url
         )
+        # Threading headers must be resolved BEFORE dispatch, which is why
+        # the conversation is attached here rather than only after a
+        # successful send: `In-Reply-To`/`References` have to name the
+        # Message-IDs of the earlier emails in this same thread, and those
+        # only exist once the row is tied to its Conversation. Attaching
+        # first also means a send that fails still leaves the email in the
+        # right thread instead of orphaned.
+        await self._attach_conversation(email, lead)
+        thread_headers = await self._resolve_thread_headers(email)
         await self.emails.update(email, {"current_status": "sending"}, updated_by=actor.id)
         await self.db.commit()
 
@@ -398,7 +436,8 @@ class EmailSendingService:
             result = await client.send(
                 from_email=email.from_email, from_name=email.from_name,
                 to_email=email.to_email, to_name=email.to_name, reply_to=email.reply_to,
-                subject=email.subject, body_html=final_html, body_text=final_text,
+                subject=email.subject, body_html=wire_html, body_text=wire_text,
+                in_reply_to=thread_headers.in_reply_to, references=thread_headers.references,
             )
         except EmailSendError as exc:
             if email.ai_generated:
@@ -416,11 +455,11 @@ class EmailSendingService:
             {
                 "current_status": "sent", "sent_at": datetime.now(timezone.utc),
                 "external_message_id": result.external_message_id,
-                "body_html": final_html, "body_text": final_text, "sent_by": actor.id,
+                "body_html": stored_html, "body_text": stored_text, "sent_by": actor.id,
             },
             updated_by=actor.id,
         )
-        await self._attach_conversation(email, lead)
+        await self._record_conversation_message(email)
         await EmailTrackingService(self.db).record_sent(email)
         if email.email_template_id:
             template = await self.templates.get_by_id(email.email_template_id, email.organization_id)
@@ -601,7 +640,39 @@ class EmailSendingService:
 
     # ─── Conversation threading ─────────────────────────────────────────────────
 
+    async def _resolve_thread_headers(self, email: Email) -> ThreadHeaders:
+        """The RFC 5322 `In-Reply-To`/`References` pair for this send.
+
+        These are what make a reply *reliably* attributable: the recipient's
+        mail client copies our `Message-ID` into its own `In-Reply-To` and
+        appends our `References` chain, so the inbound side can resolve the
+        exact Email row a reply answers instead of guessing from
+        sender/recipient addresses alone. Without them a threaded reply is
+        indistinguishable from a fresh cold email to the same person.
+
+        Only emails that actually reached the provider contribute — a draft
+        or failed row has no `external_message_id` and never belonged to the
+        thread as far as any mail client is concerned.
+        """
+        if not email.conversation_id:
+            return ThreadHeaders(None, [])
+        prior = await self.emails.list_thread_message_ids(email.conversation_id, exclude_email_id=email.id)
+        if not prior:
+            return ThreadHeaders(None, [])
+        # `References` is the whole ancestry oldest-first; `In-Reply-To` is
+        # the single immediate parent (the newest one we sent).
+        return ThreadHeaders(in_reply_to=prior[-1], references=list(prior))
+
     async def _attach_conversation(self, email: Email, lead: Lead) -> None:
+        """Thread membership only — deliberately does NOT touch the
+        conversation's counters.
+
+        This runs *before* dispatch, because `_resolve_thread_headers` needs
+        the thread to exist in order to build `References`. Bumping
+        `message_count`/`last_message_at` here as well would count a message
+        that has not been sent yet and may still fail, so those live in
+        `_record_conversation_message`, called only after the provider
+        accepts the send."""
         if email.conversation_id:
             return
         conversation = await self.db.scalar(
@@ -611,18 +682,26 @@ class EmailSendingService:
                 Conversation.is_active.is_(True),
             )
         )
-        now = datetime.now(timezone.utc)
         if conversation is None:
             conversation = Conversation(
                 organization_id=email.organization_id, lead_id=lead.id, subject=email.subject,
-                is_active=True, last_message_at=now, message_count=1,
+                is_active=True, last_message_at=None, message_count=0,
             )
             self.db.add(conversation)
             await self.db.flush()
-        else:
-            conversation.last_message_at = now
-            conversation.message_count += 1
         email.conversation_id = conversation.id
+        await self.db.flush()
+
+    async def _record_conversation_message(self, email: Email) -> None:
+        """Counts this email against its thread, once it has actually been
+        dispatched."""
+        if not email.conversation_id:
+            return
+        conversation = await self.db.get(Conversation, email.conversation_id)
+        if conversation is None:
+            return
+        conversation.last_message_at = datetime.now(timezone.utc)
+        conversation.message_count += 1
         await self.db.flush()
 
     # ─── Unsubscribe ────────────────────────────────────────────────────────────

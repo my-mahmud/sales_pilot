@@ -538,6 +538,69 @@ whichever LLM provider key(s) you use. Full list and comments are in
 already covered by this repo's `.gitignore` `.env.*` pattern, but double-check with
 `git status` before any `git add` on the server regardless.
 
+### 13.1 Stripe billing
+
+Billing (plans, checkout, the customer portal, dunning) runs through Stripe. The infrastructure
+above needs no changes for it: the API reaches Stripe through the NAT, and Stripe reaches the
+API through nginx's existing `/api/` route. You need four things on the Stripe side.
+
+1. **API keys.** Stripe Dashboard → **Developers → API keys**. Put the secret key in
+   `STRIPE_SECRET_KEY` and the publishable key in `STRIPE_PUBLISHABLE_KEY`. Start with the
+   `sk_test_…` / `pk_test_…` keys, and switch to live keys only after the go-live checklist
+   (§16) passes in test mode.
+
+2. **Products and prices.** The billing migration seeds four plans (`free`, `pro`, `team`,
+   `business`), and their `stripe_price_id_monthly` / `stripe_price_id_annual` columns start
+   empty. Create one Product per paid plan in Stripe, with a monthly and an annual recurring
+   Price (annual = 10× monthly, which matches the seeded `price_annual`). Then save the Price
+   IDs on the plans:
+
+   ```bash
+   # on backend, after `alembic upgrade head` (Phase 12)
+   docker compose -f docker-compose.backend.yml exec -T api python - <<'EOF'
+   import asyncio
+   from sqlalchemy import text
+   from app.database.session import engine
+
+   PRICES = {  # slug: (monthly price_..., annual price_...)
+       "pro":      ("price_xxx", "price_xxx"),
+       "team":     ("price_xxx", "price_xxx"),
+       "business": ("price_xxx", "price_xxx"),
+   }
+
+   async def main():
+       async with engine.begin() as conn:
+           for slug, (m, a) in PRICES.items():
+               await conn.execute(text(
+                   "UPDATE plans SET stripe_price_id_monthly=:m, stripe_price_id_annual=:a "
+                   "WHERE slug=:s"), {"m": m, "a": a, "s": slug})
+
+   asyncio.run(main())
+   EOF
+   ```
+
+   Or run the same `UPDATE` with `psql` against RDS from the backend instance. Test-mode and
+   live-mode Price IDs are different, so repeat this step when you switch to live keys.
+   Webhooks are matched to plans by Price ID, so a missing ID means a paid checkout never
+   upgrades the organization.
+
+3. **Webhook endpoint.** Stripe Dashboard → **Developers → Webhooks → Add endpoint**:
+   - URL: `https://sales.codexmine.com/api/v1/webhooks/billing/stripe`
+   - Events: `checkout.session.completed`, `customer.subscription.updated`,
+     `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`
+
+   Copy the endpoint's signing secret (`whsec_…`) into `STRIPE_WEBHOOK_SECRET`. The API
+   rejects every event with a 401 if this value is missing or wrong. Test mode and live mode
+   each have their own endpoint and their own secret.
+
+4. **Customer portal.** Stripe Dashboard → **Settings → Billing → Customer portal**: turn it
+   on and allow plan switching and cancellation. Set `BILLING_PORTAL_RETURN_URL` to
+   `https://sales.codexmine.com/settings/billing`.
+
+Make sure `worker` and `beat` are running. Usage rollup, webhook retries and dunning are
+Celery tasks on the `billing` queue, so an API-only deployment takes payments but never
+processes their follow-up work.
+
 ---
 
 ## 14. Phase 12 — First deploy (manual, so you can verify each step)
@@ -690,6 +753,12 @@ that instance has no public IP.
       `https://<bucket>.s3...` URL with an `X-Amz-Signature` query param (private, temporary).
 - [ ] `docker compose -f docker-compose.backend.yml logs beat` (on `backend`) shows the
       scheduler tick.
+- [ ] Stripe (test mode): upgrade to a paid plan with card `4242 4242 4242 4242`. The org's
+      plan changes, and the Stripe Dashboard shows the webhook deliveries as `200`.
+- [ ] Stripe: open the billing portal, cancel, and confirm you return to
+      `/settings/billing` and the cancellation shows up in the app.
+- [ ] Only then: switch to live keys, live Price IDs and the live webhook secret (§13.1),
+      then restart `api`, `worker` and `beat`.
 
 ---
 

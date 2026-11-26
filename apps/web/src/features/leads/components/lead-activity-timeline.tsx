@@ -5,15 +5,25 @@ import { Timeline, TimelineItem } from "@/components/ui/timeline";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
+  Bot,
+  Calendar,
+  CheckCircle2,
+  Eye,
   FileText,
   History,
+  Mail,
+  MousePointerClick,
+  Send,
+  Sparkles,
   Star,
   Tag as TagIcon,
   Trash2,
   Upload,
   UserCog,
+  XCircle,
   type IconComponent,
 } from "@/icons";
 import { useLeadActivities } from "../hooks/use-lead-activities";
@@ -37,6 +47,29 @@ const ACTIVITY_META: Record<string, { label: string; icon: IconComponent; tone: 
   lead_restored: { label: "restored this lead", icon: ArchiveRestore, tone: "success" },
   lead_imported: { label: "imported this lead via CSV", icon: Upload, tone: "primary" },
   bulk_action: { label: "applied a bulk action", icon: History, tone: "default" },
+
+  // Email lifecycle. Without these the timeline rendered every real
+  // engagement event as the generic "updated this lead", which is precisely
+  // the history a rep needs to read at a glance. Each one corresponds to an
+  // observed event — nothing here is inferred.
+  email_sent: { label: "email sent", icon: Send, tone: "primary" },
+  email_opened: { label: "opened the email", icon: Eye, tone: "info" },
+  email_clicked: { label: "clicked a link", icon: MousePointerClick, tone: "info" },
+  email_replied: { label: "replied", icon: Mail, tone: "success" },
+  email_bounced: { label: "email bounced", icon: XCircle, tone: "danger" },
+
+  // AI + meeting automation.
+  reply_classified: { label: "AI classified the reply", icon: Bot, tone: "info" },
+  ai_email_generated: { label: "AI drafted an email", icon: Sparkles, tone: "default" },
+  ai_research_started: { label: "AI research started", icon: Sparkles, tone: "default" },
+  ai_research_completed: { label: "AI research completed", icon: Sparkles, tone: "success" },
+  meeting_proposed: { label: "AI proposed meeting times", icon: Calendar, tone: "primary" },
+  meeting_proposal_blocked: {
+    label: "meeting proposal could not be sent", icon: AlertTriangle, tone: "warning",
+  },
+  meeting_scheduled: { label: "meeting booked", icon: Calendar, tone: "success" },
+  meeting_completed: { label: "meeting completed", icon: CheckCircle2, tone: "success" },
+  call_logged: { label: "logged a call", icon: History, tone: "default" },
 };
 
 const DEFAULT_META = { label: "updated this lead", icon: History, tone: "default" as const };

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
     Boolean, DateTime, Float, ForeignKey, Index, Integer,
-    Numeric, String, Text, UniqueConstraint, func,
+    Numeric, String, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -383,6 +383,16 @@ class Integration(BaseModel):
             name="uq_integration_org_user_type"
         ),
         Index("ix_integrations_type", "integration_type"),
+        # The inbound-reply poller sweeps every tenant's mailboxes once a
+        # minute looking only for rows with IMAP polling switched on. A
+        # partial index keeps that tick off a full scan. Declared here (not
+        # only in the migration) so autogenerate matches it rather than
+        # proposing to drop it — same reasoning as `ix_emails_sender_mailbox`.
+        Index(
+            "ix_integrations_inbound_enabled",
+            "integration_type",
+            postgresql_where=text("(config ->> 'inbound_enabled') = 'true' AND deleted_at IS NULL"),
+        ),
     )
 
 

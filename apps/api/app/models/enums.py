@@ -95,6 +95,12 @@ class ActivityTypeEnum(str, enum.Enum):
     EMAIL_BOUNCED = "email_bounced"
     MEETING_SCHEDULED = "meeting_scheduled"
     MEETING_COMPLETED = "meeting_completed"
+    # Interested-reply automation (see reply_automation_service.py). The
+    # BLOCKED variant exists so the timeline can explain why no proposal was
+    # sent — an unexplained gap reads as a bug to the operator.
+    MEETING_PROPOSED = "meeting_proposed"
+    MEETING_PROPOSAL_BLOCKED = "meeting_proposal_blocked"
+    REPLY_CLASSIFIED = "reply_classified"
     NOTE_ADDED = "note_added"
     NOTE_UPDATED = "note_updated"
     NOTE_DELETED = "note_deleted"
@@ -244,6 +250,10 @@ class EmailStatusEnum(str, enum.Enum):
     DELIVERED = "delivered"
     OPENED = "opened"
     CLICKED = "clicked"
+    # The furthest point on the engagement ladder: the recipient wrote back.
+    # Set only by the inbound pipeline when a real reply is matched to this
+    # Email via its RFC 5322 threading headers — never inferred.
+    REPLIED = "replied"
     BOUNCED = "bounced"
     FAILED = "failed"
     SPAM = "spam"
@@ -261,6 +271,7 @@ class EmailEventTypeEnum(str, enum.Enum):
     DELIVERED = "delivered"
     OPENED = "opened"
     CLICKED = "clicked"
+    REPLIED = "replied"
     BOUNCED = "bounced"
     COMPLAINED = "complained"  # Marked as spam by recipient
     UNSUBSCRIBED = "unsubscribed"

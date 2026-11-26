@@ -125,6 +125,65 @@ export function browserTimeZone(): string {
   }
 }
 
+/** Enough zones to cover every commonly-sold-into region, used only when the
+ * runtime predates `Intl.supportedValuesOf` — an empty picker would be worse
+ * than a short one. */
+const FALLBACK_TIME_ZONES = [
+  "UTC",
+  "America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York",
+  "America/Toronto", "America/Mexico_City", "America/Bogota", "America/Sao_Paulo",
+  "Europe/London", "Europe/Dublin", "Europe/Lisbon", "Europe/Madrid", "Europe/Paris",
+  "Europe/Berlin", "Europe/Amsterdam", "Europe/Zurich", "Europe/Stockholm",
+  "Europe/Warsaw", "Europe/Athens", "Europe/Istanbul", "Europe/Moscow",
+  "Africa/Lagos", "Africa/Cairo", "Africa/Nairobi", "Africa/Johannesburg",
+  "Asia/Dubai", "Asia/Karachi", "Asia/Kolkata", "Asia/Dhaka", "Asia/Bangkok",
+  "Asia/Jakarta", "Asia/Singapore", "Asia/Hong_Kong", "Asia/Shanghai",
+  "Asia/Tokyo", "Asia/Seoul", "Asia/Manila",
+  "Australia/Perth", "Australia/Sydney", "Pacific/Auckland",
+];
+
+/** `-330` -> `"-05:30"`, for a picker label. */
+function formatOffset(offsetMinutes: number): string {
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMinutes);
+  return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+}
+
+export interface TimeZoneOption {
+  value: string;
+  label: string;
+  offsetMinutes: number;
+}
+
+/**
+ * Every IANA zone this runtime knows, labelled with its *current* UTC offset
+ * and sorted west-to-east, for a timezone dropdown.
+ *
+ * The offset is only a label — the stored value is always the IANA name, so a
+ * campaign scheduled in `Europe/Berlin` keeps following Berlin across DST
+ * rather than being frozen at whatever offset was showing when it was picked.
+ */
+export function timeZoneOptions(): TimeZoneOption[] {
+  const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+  let zones: string[];
+  try {
+    zones = supported ? supported("timeZone") : FALLBACK_TIME_ZONES;
+  } catch {
+    zones = FALLBACK_TIME_ZONES;
+  }
+  // `supportedValuesOf` omits "UTC" itself on some runtimes, and it is the
+  // one value the API defaults to — it must always be selectable.
+  if (!zones.includes("UTC")) zones = ["UTC", ...zones];
+
+  const now = Date.now();
+  return zones
+    .map((zone) => {
+      const offsetMinutes = Math.round(offsetMsAt(now, zone) / 60_000);
+      return { value: zone, label: `(UTC${formatOffset(offsetMinutes)}) ${zone.replace(/_/g, " ")}`, offsetMinutes };
+    })
+    .sort((a, b) => a.offsetMinutes - b.offsetMinutes || a.value.localeCompare(b.value));
+}
+
 /** `9045` -> `"2h 30m 45s"`; `0` -> `"immediately"`. */
 export function formatDuration(totalSeconds: number): string {
   if (!totalSeconds) return "immediately";

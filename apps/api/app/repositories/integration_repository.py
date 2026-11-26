@@ -79,6 +79,35 @@ class IntegrationRepository:
         )
         return list(rows)
 
+    async def list_inbound_pollable(self, integration_type: str) -> list[Integration]:
+        """Every active mailbox across ALL organizations that has inbound
+        polling switched on.
+
+        Deliberately not organization-scoped: the caller is the Celery beat
+        poller, which runs with no tenant context and must sweep every
+        tenant's mailboxes on each tick. This is the same "the caller is
+        infrastructure, not an authenticated user" exemption
+        `EmailRepository.get_by_tracking_pixel_id` documents; tenancy is
+        re-established per row from `Integration.organization_id` before
+        anything is written."""
+        rows = await self.db.scalars(
+            select(Integration).where(
+                Integration.user_id.is_(None),
+                Integration.integration_type == integration_type,
+                Integration.is_active.is_(True),
+                Integration.deleted_at.is_(None),
+                Integration.config["inbound_enabled"].astext == "true",
+            ).order_by(Integration.created_at)
+        )
+        return list(rows)
+
+    async def get_by_id_unscoped(self, integration_id: uuid.UUID) -> Integration | None:
+        """Reload for the background poller, which addresses a mailbox by id
+        without an organization context — see `list_inbound_pollable`."""
+        return await self.db.scalar(
+            select(Integration).where(Integration.id == integration_id, Integration.deleted_at.is_(None))
+        )
+
     async def get_by_id(self, integration_id: uuid.UUID, organization_id: uuid.UUID) -> Integration | None:
         return await self.db.scalar(
             select(Integration).where(

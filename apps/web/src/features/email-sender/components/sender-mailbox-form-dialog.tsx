@@ -30,6 +30,13 @@ export interface SenderMailboxFormDialogProps {
   mailbox?: SenderMailboxResponse;
 }
 
+/** `smtp.gmail.com` -> `imap.gmail.com`. Every mainstream provider names its
+ * two endpoints this way, so guessing saves the common case a lookup; it is
+ * only a prefill and stays fully editable. */
+function guessImapHost(smtpHost: string): string {
+  return smtpHost.replace(/^smtp\./i, "imap.");
+}
+
 function toFormValues(mailbox?: SenderMailboxResponse): SenderMailboxFormValues {
   return {
     name: mailbox?.name ?? "",
@@ -43,6 +50,13 @@ function toFormValues(mailbox?: SenderMailboxResponse): SenderMailboxFormValues 
     reply_to: mailbox?.reply_to ?? "",
     is_default: mailbox?.is_default ?? false,
     daily_send_limit: mailbox?.daily_send_limit ?? "",
+    inbound_enabled: mailbox?.inbound_enabled ?? false,
+    imap_host: mailbox?.imap_host ?? "",
+    imap_port: mailbox?.imap_port ?? "",
+    imap_encryption: (mailbox?.imap_encryption as SenderMailboxFormValues["imap_encryption"]) ?? "ssl",
+    imap_username: mailbox?.imap_username ?? "",
+    imap_password: "",
+    imap_folder: mailbox?.imap_folder ?? "",
   };
 }
 
@@ -68,6 +82,8 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only when the dialog opens or the source record changes
   }, [open, mailbox]);
 
+  const inboundEnabled = form.watch("inbound_enabled");
+
   async function handleTestConnection(): Promise<void> {
     const values = form.getValues();
     if (!values.host || !values.password) {
@@ -85,6 +101,19 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
   }
 
   async function onSubmit(values: SenderMailboxFormValues): Promise<void> {
+    // Omitted (not blank) so the API's `exclude_unset` update semantics leave
+    // stored IMAP settings alone when inbound is untouched, and so a blank
+    // password keeps the existing one rather than clearing it.
+    const inbound = {
+      inbound_enabled: values.inbound_enabled,
+      imap_host: values.imap_host || undefined,
+      imap_port: values.imap_port ? Number(values.imap_port) : undefined,
+      imap_encryption: values.imap_encryption,
+      imap_username: values.imap_username || undefined,
+      imap_password: values.imap_password || undefined,
+      imap_folder: values.imap_folder || undefined,
+    };
+
     try {
       if (isEditing && mailbox) {
         await updateMailbox({
@@ -96,6 +125,7 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
             encryption_type: values.encryption_type,
             from_name: values.from_name || undefined, reply_to: values.reply_to || undefined,
             daily_send_limit: values.daily_send_limit ? Number(values.daily_send_limit) : undefined,
+            ...inbound,
           },
         });
       } else {
@@ -110,16 +140,20 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
           from_name: values.from_name || undefined, reply_to: values.reply_to || undefined,
           is_default: values.is_default,
           daily_send_limit: values.daily_send_limit ? Number(values.daily_send_limit) : undefined,
+          ...inbound,
         });
       }
       onOpenChange(false);
     } catch (error) {
       // Connection-test failures surface as a 400 ValidationError with the
-      // exact SMTP reason (no field-level `errors` dict) — when
+      // exact SMTP/IMAP reason (no field-level `errors` dict) — when
       // `applyServerErrors` has nothing more specific to map, put it on the
       // password field (the most likely culprit) so it's actually visible.
       const fallbackMessage = applyServerErrors(error, form.setError);
-      if (fallbackMessage) form.setError("password", { message: fallbackMessage });
+      if (fallbackMessage) {
+        const isInboundFailure = /imap|inbound/i.test(fallbackMessage);
+        form.setError(isInboundFailure ? "imap_password" : "password", { message: fallbackMessage });
+      }
     }
   }
 
@@ -307,6 +341,153 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
                 </FormItem>
               )}
             />
+
+            <div className="flex flex-col gap-4 rounded-lg border border-border p-3">
+              <FormField
+                control={form.control}
+                name="inbound_enabled"
+                render={({ field }) => (
+                  <FormItem className="flex flex-row items-center justify-between gap-4">
+                    <div className="flex flex-col gap-1">
+                      <FormLabel className="text-body-sm font-medium">Receive replies (IMAP)</FormLabel>
+                      <p className="text-caption text-muted-foreground">
+                        Sending uses SMTP; reading replies needs IMAP. Leave this off and a prospect&apos;s reply
+                        never reaches the inbox even though the email sent fine.
+                      </p>
+                    </div>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={(checked) => {
+                          field.onChange(checked);
+                          // Prefill from what's already known the first time
+                          // it's switched on, so the common provider needs no
+                          // extra typing at all.
+                          if (checked) {
+                            if (!form.getValues("imap_host")) {
+                              form.setValue("imap_host", guessImapHost(form.getValues("host")));
+                            }
+                            if (!form.getValues("imap_username")) {
+                              form.setValue(
+                                "imap_username",
+                                form.getValues("username") || form.getValues("email_address"),
+                              );
+                            }
+                          }
+                        }}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+
+              {inboundEnabled ? (
+                <>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <FormField
+                      control={form.control}
+                      name="imap_host"
+                      render={({ field }) => (
+                        <FormItem className="sm:col-span-2">
+                          <FormLabel required>IMAP host</FormLabel>
+                          <FormControl>
+                            <Input placeholder="imap.example.com" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="imap_port"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Port</FormLabel>
+                          <FormControl>
+                            <Input type="number" placeholder="993" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <FormField
+                      control={form.control}
+                      name="imap_encryption"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel required>IMAP encryption</FormLabel>
+                          <Select value={field.value} onValueChange={field.onChange}>
+                            <FormControl>
+                              <SelectTrigger>
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              {ENCRYPTION_TYPE_CHOICES.map((type) => (
+                                <SelectItem key={type} value={type}>
+                                  {ENCRYPTION_TYPE_LABELS[type]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="imap_folder"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Folder</FormLabel>
+                          <FormControl>
+                            <Input placeholder="INBOX" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <FormField
+                      control={form.control}
+                      name="imap_username"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>IMAP username</FormLabel>
+                          <FormControl>
+                            <Input placeholder="Defaults to the SMTP username" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="imap_password"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>IMAP password</FormLabel>
+                          <FormControl>
+                            <Input type="password" placeholder="Leave blank to reuse the SMTP password" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
+                  <p className="text-caption text-muted-foreground">
+                    The IMAP connection is verified before saving. Only mail that arrives after this is switched
+                    on is imported — existing history is never replayed.
+                  </p>
+                </>
+              ) : null}
+            </div>
           </form>
         </Form>
         <DialogFooter className="sm:justify-between">

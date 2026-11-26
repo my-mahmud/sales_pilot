@@ -108,6 +108,11 @@ export interface CampaignResponse {
   send_end_hour: number;
   requires_approval: boolean;
   respect_send_window: boolean;
+  /** When true, a reply the AI classifies as interested/meeting_requested
+   * triggers the whole follow-up automatically (real calendar availability,
+   * AI meeting proposal, sent) with no human approval. False leaves that
+   * proposal as a DRAFT in the outbox instead. */
+  autonomous_replies: boolean;
   /** UTC ISO instant; render it in `timezone`. */
   scheduled_start_at: string | null;
   sender_mailbox_id: string | null;
@@ -140,6 +145,7 @@ export interface CreateCampaignRequest {
   owner_id?: string | null;
   requires_approval?: boolean;
   respect_send_window?: boolean;
+  autonomous_replies?: boolean;
   /** ISO-8601 with offset, second precision. */
   scheduled_start_at?: string | null;
   sender_mailbox_id?: string | null;

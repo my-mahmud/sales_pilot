@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useOrganizationMembers } from "@/features/organizations/hooks/use-organization-members";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import {
   Drawer,
   DrawerContent,
@@ -23,7 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import { TagInput } from "@/components/ui/tag-input";
 import { Textarea } from "@/components/ui/textarea";
 import { applyServerErrors } from "@/lib/api/apply-server-errors";
-import { browserTimeZone, isValidTimeZone, utcIsoToWallClock, wallClockToUtcIso } from "@/lib/timezone";
+import { browserTimeZone, isValidTimeZone, timeZoneOptions, utcIsoToWallClock, wallClockToUtcIso } from "@/lib/timezone";
 import { getInitials } from "@/lib/utils";
 import { useSenderMailboxes } from "@/features/email-sender/hooks/use-sender-mailboxes";
 import { useCreateCampaign, useUpdateCampaign } from "../hooks/use-campaign-mutations";
@@ -39,6 +40,10 @@ const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
   value: String(hour),
   label: `${String(hour).padStart(2, "0")}:00`,
 }));
+
+/** Built once per module load rather than per render — the list is ~400
+ * entries and its offsets only shift at a DST boundary. */
+const TIMEZONE_OPTIONS = timeZoneOptions().map(({ value, label }) => ({ value, label }));
 
 /** Sentinel for "no specific mailbox" — Radix Select forbids an empty string
  * item value, so the absence of a choice needs a real value of its own. */
@@ -329,7 +334,21 @@ export function CampaignFormDrawer({ open, onOpenChange, campaign }: CampaignFor
                   <FormItem>
                     <FormLabel>Timezone</FormLabel>
                     <FormControl>
-                      <Input placeholder="UTC" {...field} />
+                      <Combobox
+                        options={
+                          // A campaign stored with a zone this runtime doesn't
+                          // enumerate must still show (and survive) a save
+                          // instead of silently resetting to the placeholder.
+                          field.value && !TIMEZONE_OPTIONS.some((option) => option.value === field.value)
+                            ? [{ value: field.value, label: field.value }, ...TIMEZONE_OPTIONS]
+                            : TIMEZONE_OPTIONS
+                        }
+                        value={field.value}
+                        onValueChange={field.onChange}
+                        placeholder="Select a timezone"
+                        searchPlaceholder="Search timezones..."
+                        emptyText="No matching timezone."
+                      />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

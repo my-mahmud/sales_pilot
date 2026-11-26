@@ -62,6 +62,10 @@ class MessageResponse(BaseModel):
     body_html: str | None
     received_at: datetime
     is_read: bool
+    # The Email this reply answers, resolved from its RFC 5322 threading
+    # headers. Surfaced so the inbox can link a reply back to the exact
+    # message that provoked it (and, through that row, to its campaign).
+    in_reply_to_email_id: str | None
     reply_classification: str | None
     ai_suggested_action: str | None
     ai_confidence: float | None

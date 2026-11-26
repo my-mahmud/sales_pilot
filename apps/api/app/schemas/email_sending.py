@@ -5,7 +5,7 @@ same Email row, no parallel response shape."""
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 
 class ScheduleEmailRequest(BaseModel):
@@ -126,7 +126,31 @@ class CreateSenderMailboxRequest(BaseModel):
     is_default: bool = False
     daily_send_limit: int | None = Field(default=None, ge=1, le=10_000)
 
-    _validate_encryption_type = field_validator("encryption_type")(_validate_encryption_type)
+    # ─── Inbound (IMAP) ────────────────────────────────────────────────────
+    # Turning this on is what makes prospect replies reach SalesPilot: the
+    # background poller reads this mailbox over IMAP and ingests anything
+    # new. `imap_username`/`imap_password` are optional because for every
+    # common provider the SMTP credential works for IMAP too; supply them
+    # only when the provider issues protocol-specific credentials.
+    inbound_enabled: bool = False
+    imap_host: str | None = Field(default=None, max_length=255)
+    imap_port: int | None = Field(default=None, ge=1, le=65535)
+    imap_encryption: str | None = None
+    imap_username: str | None = Field(default=None, max_length=255)
+    imap_password: str | None = Field(default=None, min_length=1, max_length=512)
+    imap_folder: str | None = Field(default=None, max_length=255)
+
+    # One validator covering both fields — `field_validator` returns a
+    # descriptor proxy rather than the original function, so calling it twice
+    # on the same function object passes the proxy in the second time and
+    # Pydantic rejects it as non-callable.
+    _validate_encryption_type = field_validator("encryption_type", "imap_encryption")(_validate_encryption_type)
+
+    @model_validator(mode="after")
+    def _require_imap_host_when_enabled(self) -> "CreateSenderMailboxRequest":
+        if self.inbound_enabled and not self.imap_host:
+            raise ValueError("imap_host is required when inbound_enabled is true.")
+        return self
 
 
 class UpdateSenderMailboxRequest(BaseModel):
@@ -142,7 +166,15 @@ class UpdateSenderMailboxRequest(BaseModel):
     is_active: bool | None = None
     daily_send_limit: int | None = Field(default=None, ge=1, le=10_000)
 
-    _validate_encryption_type = field_validator("encryption_type")(_validate_encryption_type)
+    inbound_enabled: bool | None = None
+    imap_host: str | None = Field(default=None, max_length=255)
+    imap_port: int | None = Field(default=None, ge=1, le=65535)
+    imap_encryption: str | None = None
+    imap_username: str | None = Field(default=None, max_length=255)
+    imap_password: str | None = Field(default=None, min_length=1, max_length=512)
+    imap_folder: str | None = Field(default=None, max_length=255)
+
+    _validate_encryption_type = field_validator("encryption_type", "imap_encryption")(_validate_encryption_type)
 
 
 class SenderMailboxResponse(BaseModel):
@@ -158,6 +190,17 @@ class SenderMailboxResponse(BaseModel):
     is_default: bool
     is_active: bool
     daily_send_limit: int | None
+    # Inbound status. No secret is ever projected here — only whether
+    # polling is on, where it points, and how the last poll went, so the
+    # settings screen can show "receiving replies" or the reason it isn't.
+    inbound_enabled: bool
+    imap_host: str | None
+    imap_port: int | None
+    imap_encryption: str | None
+    imap_username: str | None
+    imap_folder: str | None
+    inbound_last_polled_at: str | None
+    inbound_last_error: str | None
     created_at: datetime
     updated_at: datetime
 

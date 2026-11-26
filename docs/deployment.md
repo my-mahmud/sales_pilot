@@ -27,6 +27,13 @@ Postgres + Next.js + WebSockets), stated up front so you don't hit them:
    step, and metrics rollup from prompts 04-12 will queue forever and never run.
    Your current `docker-compose.yml` doesn't even define these services yet —
    prompt 13 adds them; deploy both.
+2b. **`API_BASE_URL` must be publicly reachable, and the worker must listen on
+   the `inbox` queue.** Open/click tracking works by the recipient's mail
+   client fetching a pixel from `API_BASE_URL` — point it at localhost and no
+   open is ever recorded. Inbound replies are fetched by a Celery beat task
+   (`inbox.poll_inbound_mailboxes`, every 60s), so an API-only deployment
+   receives no replies at all, and the worker's `-Q` list must include
+   `inbox`. Full detail in `docs/email-lifecycle.md`.
 3. **Local disk file storage does not survive a redeploy on Railway/Render.**
    `app/services/storage_service.py` currently writes attachments/logos to
    `uploads/` on local disk, backed in Docker Compose by the `api_uploads` named
@@ -147,6 +154,8 @@ container `command` differs (see prompt 13's docker-compose additions).
    AI_DEFAULT_MODEL=claude-sonnet-5
 
    # Calendar (prompt 10, once implemented)
+   # The redirect URI must match the Google Cloud Console entry EXACTLY.
+   # See docs/email-lifecycle.md §5 for the consent-screen scopes required.
    GOOGLE_CALENDAR_CLIENT_ID=...
    GOOGLE_CALENDAR_CLIENT_SECRET=...
    GOOGLE_CALENDAR_REDIRECT_URI=https://<your-railway-api-domain>/api/v1/integrations/google-calendar/callback

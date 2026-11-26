@@ -53,6 +53,18 @@ export interface CreateSenderMailboxRequest {
   reply_to?: string;
   is_default?: boolean;
   daily_send_limit?: number;
+  /** Inbound (IMAP). Turning `inbound_enabled` on is what makes prospect
+   * replies reach SalesPilot — the backend polls this mailbox in the
+   * background. `imap_username`/`imap_password` are optional: the SMTP
+   * credential is reused when they are omitted, which is correct for every
+   * common provider. */
+  inbound_enabled?: boolean;
+  imap_host?: string;
+  imap_port?: number;
+  imap_encryption?: EncryptionType;
+  imap_username?: string;
+  imap_password?: string;
+  imap_folder?: string;
 }
 
 export type UpdateSenderMailboxRequest = Partial<Omit<CreateSenderMailboxRequest, "is_default">> & {
@@ -72,6 +84,16 @@ export interface SenderMailboxResponse {
   is_default: boolean;
   is_active: boolean;
   daily_send_limit: number | null;
+  /** Inbound status. No secret is ever returned — only whether polling is on,
+   * where it points, and how the last poll went. */
+  inbound_enabled: boolean;
+  imap_host: string | null;
+  imap_port: number | null;
+  imap_encryption: string | null;
+  imap_username: string | null;
+  imap_folder: string | null;
+  inbound_last_polled_at: string | null;
+  inbound_last_error: string | null;
   created_at: string;
   updated_at: string;
 }

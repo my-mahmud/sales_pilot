@@ -98,11 +98,31 @@ export function SenderMailboxManagementPanel(): React.ReactElement {
                       <StatusBadge tone={mailbox.is_active ? "success" : "neutral"}>
                         {mailbox.is_active ? "Active" : "Disabled"}
                       </StatusBadge>
+                      {/* Whether replies are actually being read is the one
+                        * thing this list couldn't show before — a mailbox can
+                        * send perfectly while receiving nothing. */}
+                      <StatusBadge
+                        tone={
+                          !mailbox.inbound_enabled ? "neutral" : mailbox.inbound_last_error ? "danger" : "success"
+                        }
+                      >
+                        {!mailbox.inbound_enabled
+                          ? "Replies off"
+                          : mailbox.inbound_last_error
+                            ? "Reply sync failing"
+                            : "Receiving replies"}
+                      </StatusBadge>
                     </div>
                     <span className="text-caption text-muted-foreground">
                       {mailbox.email_address} · {mailbox.host}:{mailbox.port} ·{" "}
                       {ENCRYPTION_TYPE_LABELS[mailbox.encryption_type as EncryptionType] ?? mailbox.encryption_type}
+                      {mailbox.inbound_enabled && mailbox.imap_host
+                        ? ` · IMAP ${mailbox.imap_host}:${mailbox.imap_port ?? 993}`
+                        : ""}
                     </span>
+                    {mailbox.inbound_enabled && mailbox.inbound_last_error ? (
+                      <span className="text-caption text-danger">{mailbox.inbound_last_error}</span>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex items-center gap-1">

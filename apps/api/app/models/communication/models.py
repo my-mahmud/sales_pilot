@@ -164,6 +164,20 @@ class Email(BaseModel):
             text("(personalization_data ->> 'sender_mailbox_id')"),
             postgresql_where=text("personalization_data IS NOT NULL"),
         ),
+        # Threading: every send reads the whole conversation's prior
+        # Message-IDs in creation order to build References/In-Reply-To.
+        Index(
+            "ix_emails_conversation_created",
+            "conversation_id", "created_at",
+            postgresql_where=text("conversation_id IS NOT NULL"),
+        ),
+        # Address-based reply attribution (`find_correspondence`) — an
+        # expression index, declared here so autogenerate matches the
+        # migration rather than proposing to drop it.
+        Index(
+            "ix_emails_correspondence",
+            text("lower(to_email)"), text("lower(from_email)"), text("created_at DESC"),
+        ),
     )
 
 
@@ -312,6 +326,13 @@ class Message(BaseModel):
         Index("ix_messages_conversation", "conversation_id"),
         Index("ix_messages_classification", "reply_classification"),
         Index("ix_messages_received_at", "received_at"),
+        # Walking from an Email to the replies it provoked — used by the CRM
+        # timeline and by the interested-reply automation.
+        Index(
+            "ix_messages_in_reply_to_email",
+            "in_reply_to_email_id",
+            postgresql_where=text("in_reply_to_email_id IS NOT NULL"),
+        ),
     )
 
 

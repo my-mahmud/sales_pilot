@@ -101,6 +101,7 @@ def serialize_message(message: Message) -> MessageResponse:
         body_html=message.body_html,
         received_at=message.received_at,
         is_read=message.is_read,
+        in_reply_to_email_id=str(message.in_reply_to_email_id) if message.in_reply_to_email_id else None,
         reply_classification=_ev(message.reply_classification),
         ai_suggested_action=message.ai_suggested_action,
         ai_confidence=message.ai_confidence,

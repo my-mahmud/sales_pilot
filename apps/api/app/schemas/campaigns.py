@@ -62,6 +62,14 @@ class CampaignCreateRequest(BaseModel):
         "rolled forward into business hours. Set this False whenever step intervals are shorter "
         "than an hour.",
     )
+    autonomous_replies: bool = Field(
+        default=False,
+        description="True lets an inbound reply the AI classifies as interested or "
+        "meeting_requested trigger the whole follow-up automatically: real Google Calendar "
+        "availability is read, a personalized meeting proposal is written and sent, with no "
+        "human approval. False (the default) still generates that proposal, but leaves it as a "
+        "DRAFT in the outbox for someone to approve.",
+    )
     scheduled_start_at: datetime | None = Field(
         default=None,
         description="Exact campaign start instant with second precision. Send it as an ISO-8601 "
@@ -111,6 +119,7 @@ class CampaignUpdateRequest(BaseModel):
     owner_id: uuid.UUID | None = None
     requires_approval: bool | None = None
     respect_send_window: bool | None = None
+    autonomous_replies: bool | None = None
     scheduled_start_at: datetime | None = None
     sender_mailbox_id: uuid.UUID | None = None
     max_retries: int | None = Field(default=None, ge=0, le=10)
@@ -152,6 +161,7 @@ class CampaignResponse(BaseModel):
     send_end_hour: int
     requires_approval: bool
     respect_send_window: bool
+    autonomous_replies: bool
     scheduled_start_at: datetime | None
     sender_mailbox_id: str | None
     max_retries: int

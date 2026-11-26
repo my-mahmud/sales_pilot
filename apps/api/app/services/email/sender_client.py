@@ -45,11 +45,14 @@ class EmailSenderClient(ABC):
         subject: str,
         body_html: str,
         body_text: str | None,
+        in_reply_to: str | None = None,
+        references: list[str] | None = None,
     ) -> SendResult: ...
 
 
 def _build_message(
-    *, from_email, from_name, to_email, to_name, reply_to, subject, body_html, body_text, message_id
+    *, from_email, from_name, to_email, to_name, reply_to, subject, body_html, body_text, message_id,
+    in_reply_to=None, references=None,
 ) -> EmailMessage:
     message = EmailMessage()
     message["Message-ID"] = message_id
@@ -58,6 +61,16 @@ def _build_message(
     message["To"] = f"{to_name} <{to_email}>" if to_name else to_email
     if reply_to:
         message["Reply-To"] = reply_to
+    # RFC 5322 threading. These do double duty: the recipient's client shows
+    # the follow-up inside the original conversation instead of as a new
+    # message, and — more importantly for this system — its reply then quotes
+    # our Message-ID back in its own In-Reply-To/References, which is how the
+    # inbound pipeline pins a reply to the exact Email that provoked it.
+    if in_reply_to:
+        message["In-Reply-To"] = in_reply_to
+    if references:
+        # Space-separated, oldest ancestor first, per RFC 5322 §3.6.4.
+        message["References"] = " ".join(references)
     message.set_content(body_text or "")
     message.add_alternative(body_html, subtype="html")
     return message
@@ -106,12 +119,14 @@ class SMTPSenderClient(EmailSenderClient):
         subject: str,
         body_html: str,
         body_text: str | None,
+        in_reply_to: str | None = None,
+        references: list[str] | None = None,
     ) -> SendResult:
         message_id = f"<{uuid.uuid4().hex}@{self.host}>"
         message = _build_message(
             from_email=from_email, from_name=from_name, to_email=to_email, to_name=to_name,
             reply_to=reply_to, subject=subject, body_html=body_html, body_text=body_text,
-            message_id=message_id,
+            message_id=message_id, in_reply_to=in_reply_to, references=references,
         )
         try:
             await to_thread(self._send_sync, message)

@@ -98,6 +98,14 @@ class Campaign(BaseModel):
         "send_end_hour are ignored so a step scheduled at 22:41:07 fires at 22:41:07 instead "
         "of being rolled forward to the next business-hours slot."
     )
+    autonomous_replies: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False,
+        comment="When true, an inbound reply the AI classifies as interested/meeting_requested "
+        "triggers the full automation with no human approval: real Google Calendar availability "
+        "is fetched, an AI meeting-proposal reply is written and sent. Defaults to FALSE — "
+        "unattended outbound mail is opt-in per campaign, never the default. With it off the "
+        "same reply still produces the proposal as a DRAFT for a human to approve."
+    )
     scheduled_start_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True,
         comment="Exact campaign start instant (second precision), stored UTC. Supplied by the "
