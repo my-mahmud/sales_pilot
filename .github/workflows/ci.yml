@@ -52,7 +52,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: apps/api/constraints.txt }
-      - run: pip install -c constraints.txt ".[dev]"
+      # Editable: a normal install would package the stale files in apps/api/build.
+      - run: pip install -c constraints.txt -e ".[dev]"
       # Only real defects (syntax errors, undefined names). The full rule set in
       # pyproject.toml reports ~2000 existing style findings; widen this once
       # those are cleaned up.
