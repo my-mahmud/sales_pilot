@@ -1,5 +1,8 @@
 # Deploying SalesPilot to AWS — `sales.codexmine.com` (VPC, Free Tier + GitHub Actions CI/CD)
 
+> **Superseded by [aws-ec2-deployment.md](aws-ec2-deployment.md)**, which is what `.github/workflows/deploy.yml` now
+> deploys. Kept for section 13.1 (Stripe) and the old two-server design.
+
 This is a start-to-finish guide to put SalesPilot live on AWS at `https://sales.codexmine.com`
 inside a purpose-built VPC: a public subnet running the Next.js frontend, a private subnet
 running the API/worker/beat/Redis, a private database, and S3 for uploaded files. Written for

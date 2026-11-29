@@ -1,25 +1,101 @@
 name: CI
-on: [push, pull_request]
+
+# `web`, `api` and `docker` are required status checks on main
+# (docs/aws-ec2-deployment.md, Part 8). Renaming a job means updating that rule too.
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: npm }
+        with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npm run typecheck && npm run build && npm run test
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: https://example.com/api/v1
+      - run: npm run test
+
   api:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ai_sales_agent_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    defaults:
+      run:
+        working-directory: apps/api
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install ./apps/api[dev]
-      - run: ruff check apps/api && pytest apps/api
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: apps/api/constraints.txt }
+      - run: pip install -c constraints.txt ".[dev]"
+      # Only real defects (syntax errors, undefined names). The full rule set in
+      # pyproject.toml reports ~2000 existing style findings; widen this once
+      # those are cleaned up.
+      - run: ruff check . --select E9,F63,F7,F82 --exclude build
+      - name: Migrations apply to an empty database
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/migration_check
+        run: |
+          psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE migration_check"
+          alembic upgrade head
+      - run: pytest -q
+
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f apps/api/Dockerfile apps/api
-      - run: docker build -f apps/web/Dockerfile .
+      - run: docker build -f apps/api/Dockerfile -t api apps/api
+      - run: docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_API_URL=https://example.com/api/v1 -t web .
+      - name: Containers start and stay up
+        run: |
+          set -euo pipefail
+          docker network create smoke
+          docker run -d --network smoke --name postgres -e POSTGRES_PASSWORD=postgres postgres:16-alpine
+          docker run -d --network smoke --name redis redis:7-alpine
+          for _ in $(seq 1 30); do docker exec postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 2; done
+          cat > smoke.env <<'EOF'
+          DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/postgres
+          REDIS_URL=redis://redis:6379/0
+          JWT_SECRET_KEY=smoke-test-secret-key-at-least-32-characters
+          EOF
+          docker run --rm --network smoke --env-file smoke.env -u app api alembic upgrade head
+          docker run --rm --network smoke --env-file smoke.env -u app api python -c             "import asyncio; from app.agents.base import bootstrap_checkpoint_tables as b; asyncio.run(b())"
+          docker run -d --network smoke --env-file smoke.env -u app --name api api
+          docker run -d --network smoke --env-file smoke.env -u app --name worker api             celery -A app.workers.celery_app worker --loglevel=info -Q celery --concurrency=1
+          docker run -d --network smoke --env-file smoke.env -u app --name beat api             celery -A app.workers.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
+          docker run -d --network smoke --name web web
+          sleep 40
+          docker exec api python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health/ready')"
+          docker exec web node -e "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1))"
+          docker exec worker celery -A app.workers.celery_app inspect ping
+          for c in api worker beat web; do
+            [ "$(docker inspect -f '{{.State.Running}}' "$c")" = true ] || { docker logs "$c"; exit 1; }
+          done
+      - if: failure()
+        run: for c in api worker beat web; do echo "== $c"; docker logs --tail 50 "$c" || true; done

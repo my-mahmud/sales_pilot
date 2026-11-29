@@ -89,8 +89,9 @@ def _mock_client(provider: StripePaymentProvider) -> MagicMock:
     return client
 
 
-def _fake_subscription(*, id="sub_1", status="active", cancel_at_period_end=False, price_id="price_1") -> dict:
-    return {
+def _fake_subscription(*, id="sub_1", status="active", cancel_at_period_end=False, price_id="price_1") -> stripe.Subscription:
+    # A real Stripe object, as the SDK returns: the provider relies on `.to_dict()`.
+    return stripe.Subscription.construct_from({
         "id": id,
         "customer": "cus_1",
         "status": status,
@@ -104,7 +105,7 @@ def _fake_subscription(*, id="sub_1", status="active", cancel_at_period_end=Fals
                 }
             ]
         },
-    }
+    }, "sk_test_123")
 
 
 async def test_create_customer_returns_stripe_customer_id() -> None:
@@ -205,10 +206,10 @@ async def test_list_payment_methods_maps_card_fields() -> None:
     client.v1.payment_methods.list_async = AsyncMock(
         return_value={
             "data": [
-                {
+                stripe.PaymentMethod.construct_from({
                     "id": "pm_1", "type": "card",
                     "card": {"brand": "visa", "last4": "4242", "exp_month": 4, "exp_year": 2030},
-                },
+                }, "sk_test_123"),
             ]
         }
     )
@@ -247,11 +248,9 @@ async def test_set_default_payment_method_updates_invoice_settings() -> None:
 
 def test_verify_webhook_signature_success(monkeypatch) -> None:
     provider = _provider()
-    fake_event = MagicMock()
-    fake_event.__getitem__.side_effect = {
-        "id": "evt_1", "type": "invoice.paid", "data": {"object": {"id": "in_1"}},
-    }.__getitem__
-    fake_event.to_dict.return_value = {"id": "evt_1", "type": "invoice.paid"}
+    fake_event = stripe.Event.construct_from(
+        {"id": "evt_1", "type": "invoice.paid", "data": {"object": {"id": "in_1"}}}, "sk_test_123"
+    )
     monkeypatch.setattr(stripe.Webhook, "construct_event", lambda *a, **k: fake_event)
 
     event = provider.verify_webhook_signature(payload=b"{}", signature_header="t=1,v1=abc")

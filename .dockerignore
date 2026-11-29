@@ -1,8 +1,20 @@
+# Build context for apps/web/Dockerfile (apps/api has its own .dockerignore).
+.git
+.github
+.claude
 node_modules
 **/node_modules
-.git
 **/.next
 **/dist
+**/*.tsbuildinfo
+# Never bake local settings into an image; .env.local would also override build args.
+**/.env
+**/.env.*
+apps/api
+deploy
+docs
+prompts
+samples
 **/__pycache__
 **/*.pyc
 .venv

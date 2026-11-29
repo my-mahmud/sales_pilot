@@ -1,17 +1,22 @@
-FROM node:20-alpine AS base
+FROM node:22-alpine AS build
 WORKDIR /app
-COPY package*.json ./
+COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
-RUN npm install
+RUN npm ci
 COPY . .
 WORKDIR /app/apps/web
-# Next.js inlines NEXT_PUBLIC_* into the browser bundle at build time, not at
-# container start — a docker-compose `environment:` entry has no effect on
-# it. Must be passed as --build-arg at `docker build` time instead (see
-# .github/workflows/deploy.yml).
+# Next.js inlines NEXT_PUBLIC_* into the browser bundle at build time, so it must
+# be a --build-arg; a runtime environment variable has no effect on it.
 ARG NEXT_PUBLIC_API_URL
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
-RUN npm run build
-RUN cp -r .next/static .next/standalone/apps/web/.next/static
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NEXT_TELEMETRY_DISABLED=1
+RUN npm run build && cp -r .next/static .next/standalone/apps/web/.next/static
+
+# Only the standalone server: no sources, no dev dependencies, not root.
+FROM node:22-alpine
+WORKDIR /app
+# HOSTNAME: Docker sets it to the container id, and Next.js would bind only to that.
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+COPY --from=build --chown=node:node /app/apps/web/.next/standalone ./
+USER node
 EXPOSE 3000
-CMD ["node", ".next/standalone/apps/web/server.js"]
+CMD ["node", "apps/web/server.js"]

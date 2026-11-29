@@ -1,7 +1,10 @@
 services:
   web:
-    build: { context: ., dockerfile: apps/web/Dockerfile }
-    environment: [NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1]
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      # Compiled into the browser bundle, so a build arg rather than a runtime variable.
+      args: { NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1 }
     ports: ["3000:3000"]
     restart: unless-stopped
     depends_on: [api]

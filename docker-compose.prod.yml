@@ -1,0 +1,109 @@
+# Production: everything on one EC2 instance. See docs/aws-ec2-deployment.md.
+# Started by deploy/deploy.sh, which supplies the variables used here.
+name: salespilot
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 20m, max-file: "5" }
+
+x-api: &api
+  image: ${ECR_REGISTRY:?}/salespilot-api:${IMAGE_TAG:?}
+  env_file: /opt/salespilot/.env.production
+  user: app
+  environment:
+    DATABASE_URL: postgresql+asyncpg://salespilot:${POSTGRES_PASSWORD:?}@postgres:5432/salespilot
+    REDIS_URL: redis://redis:6379/0
+    # Only Caddy can reach the API, so its X-Forwarded-For is trusted.
+    FORWARDED_ALLOW_IPS: "*"
+  restart: unless-stopped
+  logging: *logging
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *logging
+
+  web:
+    image: ${ECR_REGISTRY:?}/salespilot-web:${IMAGE_TAG:?}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *logging
+
+  api:
+    <<: *api
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *api
+    command:
+      - celery
+      - -A
+      - app.workers.celery_app
+      - worker
+      - --loglevel=info
+      - -Q
+      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+      - --concurrency=2
+    # Let a running AI job (120s timeout) finish before a deploy stops it.
+    stop_grace_period: 130s
+
+  # Exactly one beat: a second one would dispatch every scheduled task twice.
+  beat:
+    <<: *api
+    command: [celery, -A, app.workers.celery_app, beat, --loglevel=info, -s, /tmp/celerybeat-schedule]
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: salespilot-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: salespilot
+      POSTGRES_DB: salespilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    # Loopback only: reachable through an SSM tunnel, never from the internet.
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["/data/postgres:/var/lib/postgresql/data"]
+    shm_size: 256m
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U salespilot -d salespilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes", --maxmemory-policy, noeviction]
+    volumes: ["/data/redis:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

@@ -1,0 +1,11 @@
+# The build context is apps/api, so the root .dockerignore does not apply here.
+.env
+.env.*
+.venv
+build
+uploads
+*.egg-info
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
