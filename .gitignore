@@ -12,6 +12,8 @@ __pycache__/
 .env.*
 !.env.example
 !docker/.env.backend.example
+# Filled-in copy of deploy/production.secrets.example.json
+deploy/*.secrets.json
 postgres_data/
 redis_data/
 prompts/

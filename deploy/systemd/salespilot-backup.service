@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the SalesPilot database to S3
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/opt/salespilot/current/deploy/backup-db.sh frequent
+TimeoutStartSec=25min

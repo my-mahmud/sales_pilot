@@ -1,113 +1,122 @@
 name: Deploy to AWS
 
-# See docs/aws-deployment.md for the full setup this workflow assumes: a
-# custom VPC with a public "salespilot-web" EC2 instance (nginx + Next.js)
-# and a private "salespilot-backend" EC2 instance (API/worker/beat/Redis),
-# ECR repos, RDS, and S3. GitHub Actions only ever connects directly to the
-# public web instance — it reaches the private backend instance by hopping
-# through it over SSH, the same way a human operator would.
+# Runs when a PR is merged into main. See docs/aws-ec2-deployment.md.
+#
+# No AWS keys or SSH keys are stored in GitHub: the job exchanges its GitHub
+# OIDC token for short-lived credentials on a role that trusts only
+# refs/heads/main, then starts the deploy on the server through AWS SSM.
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Roll back to this tag (12-char commit SHA). Empty = build and deploy main."
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  id-token: write
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
 
 jobs:
-  build-and-push:
+  deploy:
+    # Defence in depth; branch protection and the IAM trust policy are the real controls.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'biplobcoder1' &&
+      github.triggering_actor == 'biplobcoder1'
     runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ steps.vars.outputs.tag }}
+    timeout-minutes: 60
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      OPS_BUCKET: ${{ vars.OPS_BUCKET }}
+      DOMAIN: ${{ vars.DOMAIN }}
+      ROLLBACK_TAG: ${{ inputs.image_tag }}
     steps:
       - uses: actions/checkout@v4
 
-      - id: vars
-        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - name: Check configuration and choose the version
+        run: |
+          set -euo pipefail
+          for name in AWS_REGION INSTANCE_ID OPS_BUCKET DOMAIN; do
+            [ -n "${!name}" ] || { echo "::error::Repository variable for $name is not set"; exit 1; }
+          done
+          TAG="${ROLLBACK_TAG:-${GITHUB_SHA::12}}"
+          [[ "$TAG" =~ ^[0-9a-f]{12}$ ]] || { echo "::error::image_tag must be 12 hex characters"; exit 1; }
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - uses: aws-actions/amazon-ecr-login@v2
-        id: ecr-login
+        id: ecr
+        if: env.ROLLBACK_TAG == ''
 
-      - name: Build and push api image
+      - name: Build and push images
+        if: env.ROLLBACK_TAG == ''
         env:
-          REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-          TAG: ${{ steps.vars.outputs.tag }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        # NEXT_PUBLIC_API_URL is compiled into the browser bundle, so it must be
+        # given at build time.
         run: |
-          docker build -f apps/api/Dockerfile -t "$REGISTRY/salespilot-api:$TAG" -t "$REGISTRY/salespilot-api:latest" apps/api
-          docker push "$REGISTRY/salespilot-api:$TAG"
-          docker push "$REGISTRY/salespilot-api:latest"
-
-      - name: Build and push web image
-        env:
-          REGISTRY: ${{ steps.ecr-login.outputs.registry }}
-          TAG: ${{ steps.vars.outputs.tag }}
-        # NEXT_PUBLIC_API_URL is inlined into the browser bundle at build
-        # time (see apps/web/Dockerfile) — it must be passed here, setting
-        # it at container runtime later has no effect.
-        run: |
+          set -euo pipefail
+          docker build -f apps/api/Dockerfile -t "$REGISTRY/salespilot-api:$TAG" apps/api
           docker build -f apps/web/Dockerfile \
-            --build-arg NEXT_PUBLIC_API_URL=https://sales.codexmine.com/api/v1 \
-            -t "$REGISTRY/salespilot-web:$TAG" -t "$REGISTRY/salespilot-web:latest" .
+            --build-arg NEXT_PUBLIC_API_URL="https://$DOMAIN/api/v1" \
+            -t "$REGISTRY/salespilot-web:$TAG" .
+          docker push "$REGISTRY/salespilot-api:$TAG"
           docker push "$REGISTRY/salespilot-web:$TAG"
-          docker push "$REGISTRY/salespilot-web:latest"
 
-  deploy:
-    needs: build-and-push
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy over SSH (web instance, then hop to backend)
-        uses: appleboy/ssh-action@v1.2.0
-        env:
-          IMAGE_TAG: ${{ needs.build-and-push.outputs.image_tag }}
-          ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
-          AWS_REGION: ${{ vars.AWS_REGION }}
-          BACKEND_HOST: ${{ secrets.BACKEND_PRIVATE_IP }}
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          envs: IMAGE_TAG,ECR_REGISTRY,AWS_REGION,BACKEND_HOST
-          script: |
-            set -euo pipefail
+      - name: Upload the deploy bundle
+        if: env.ROLLBACK_TAG == ''
+        run: |
+          set -euo pipefail
+          tar czf "$TAG.tgz" docker-compose.prod.yml deploy
+          aws s3 cp "$TAG.tgz" "s3://$OPS_BUCKET/releases/$TAG.tgz"
 
-            # ── Web tier (this host) ────────────────────────────────────
-            cd ~/salespilot
-            git fetch origin main
-            git checkout main
-            git reset --hard origin/main
+      - name: Deploy on the server
+        run: |
+          set -euo pipefail
+          jq -n --arg tag "$TAG" --arg bucket "$OPS_BUCKET" '{
+            executionTimeout: ["1800"],
+            commands: [
+              "set -eu",
+              "export PATH=$PATH:/usr/local/bin",
+              "dir=/opt/salespilot/releases/\($tag)",
+              "mkdir -p $dir",
+              "aws s3 cp --only-show-errors s3://\($bucket)/releases/\($tag).tgz /tmp/\($tag).tgz",
+              "tar xzf /tmp/\($tag).tgz -C $dir",
+              "rm -f /tmp/\($tag).tgz",
+              "bash $dir/deploy/deploy.sh \($tag)"
+            ]
+          }' > params.json
+          ID=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript --comment "deploy $TAG" \
+            --parameters file://params.json --query Command.CommandId --output text)
+          echo "SSM command: $ID"
+          STATUS=Pending
+          for _ in $(seq 1 200); do
+            sleep 10
+            STATUS=$(aws ssm get-command-invocation --command-id "$ID" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Pending|InProgress|Delayed) ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$ID" --instance-id "$INSTANCE_ID" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          [ "$STATUS" = Success ] || { echo "::error::Deploy finished with status $STATUS"; exit 1; }
 
-            aws ecr get-login-password --region "$AWS_REGION" \
-              | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-
-            export ECR_REGISTRY
-            export IMAGE_TAG
-            docker compose -f docker-compose.web.yml pull
-            docker compose -f docker-compose.web.yml up -d --remove-orphans
-            docker image prune -af --filter "until=72h"
-
-            # ── Backend tier (private instance, reached by hopping through
-            #    this box — see docs/aws-deployment.md Phase 4/10) ───────
-            ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/salespilot-key.pem "ec2-user@${BACKEND_HOST}" \
-              ECR_REGISTRY="$ECR_REGISTRY" IMAGE_TAG="$IMAGE_TAG" AWS_REGION="$AWS_REGION" bash -s <<'REMOTE'
-              set -euo pipefail
-              cd ~/salespilot
-              git fetch origin main
-              git checkout main
-              git reset --hard origin/main
-
-              aws ecr get-login-password --region "$AWS_REGION" \
-                | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-
-              export ECR_REGISTRY
-              export IMAGE_TAG
-              docker compose -f docker-compose.backend.yml pull
-              docker compose -f docker-compose.backend.yml up -d --remove-orphans
-              docker compose -f docker-compose.backend.yml exec -T api alembic upgrade head
-              docker image prune -af --filter "until=72h"
-            REMOTE
+      - name: Check the public site
+        run: |
+          set -euo pipefail
+          for path in /api/v1/health/ready /login; do
+            curl -fsS --retry 12 --retry-delay 10 --retry-all-errors --max-time 20 \
+              -o /dev/null -w "$path %{http_code}\n" "https://$DOMAIN$path"
+          done

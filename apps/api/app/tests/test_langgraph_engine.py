@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.testclient import TestClient, WebSocketDisconnect
 
 from app.core.config import get_settings
+from app.core.redis import get_redis_pool
 from app.database.session import engine as real_engine
 from app.database.session import get_db
 from app.main import app
@@ -55,9 +56,12 @@ async def _real_db_for_ws():
     disposing it up front forces a fresh connection on the current loop."""
     saved = app.dependency_overrides.pop(get_db, None)
     await real_engine.dispose()
+    # The cached Redis pool is loop-bound in the same way.
+    get_redis_pool.cache_clear()
     try:
         yield
     finally:
+        get_redis_pool.cache_clear()
         if saved is not None:
             app.dependency_overrides[get_db] = saved
 

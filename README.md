@@ -169,7 +169,7 @@ The rules that keep this codebase from turning into a pile:
 | [Local development](docs/local-development.md) | Docker and non-Docker setup, database reset, full auth flow |
 | [Email lifecycle](docs/email-lifecycle.md) | How an email travels out and back, and what each status really means |
 | [Billing architecture](docs/billing-architecture.md) | Plans, entitlements, usage, and Stripe webhooks |
-| [Deployment](docs/deployment.md) · [AWS](docs/aws-deployment.md) | Getting it to production |
+| [Deployment](docs/deployment.md) · [AWS](docs/aws-ec2-deployment.md) | Getting it to production |
 | [Roadmap](docs/roadmap.md) | Phased delivery plan and acceptance criteria |
 | [Contributing](docs/contributing.md) | Conventions for pull requests |
 
