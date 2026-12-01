@@ -2,11 +2,11 @@ name: CI
 
 # `web`, `api` and `docker` are required status checks on main
 # (docs/aws-ec2-deployment.md, Part 8). Renaming a job means updating that rule too.
+#
+# Runs only for a pull request into main (dev -> main), never on a plain push to dev.
 on:
   pull_request:
-    branches: [main, dev]
-  push:
-    branches: [dev]
+    branches: [main]
 
 permissions:
   contents: read
