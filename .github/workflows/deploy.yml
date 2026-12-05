@@ -71,6 +71,7 @@ jobs:
           docker build -f apps/api/Dockerfile -t "$REGISTRY/salespilot-api:$TAG" apps/api
           docker build -f apps/web/Dockerfile \
             --build-arg NEXT_PUBLIC_API_URL="https://$DOMAIN/api/v1" \
+            --build-arg NEXT_PUBLIC_OTEL_ENABLED=true \
             -t "$REGISTRY/salespilot-web:$TAG" .
           docker push "$REGISTRY/salespilot-api:$TAG"
           docker push "$REGISTRY/salespilot-web:$TAG"

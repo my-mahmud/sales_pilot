@@ -53,7 +53,7 @@ PREVIOUS="$(cat "$BASE/current-tag" 2>/dev/null || true)"
 
 restarts() {
   local svc id
-  for svc in worker beat caddy; do
+  for svc in worker beat caddy alloy; do
     id="$(compose "$TAG" ps -q "$svc")"
     [ -n "$id" ] || { echo "$svc missing"; continue; }
     echo "$svc $(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$id")"
@@ -65,7 +65,7 @@ healthy() {
   compose "$TAG" up -d --wait --wait-timeout 240 --remove-orphans || return 1
   # These have no healthcheck, so check that they stay up.
   before="$(restarts)"; sleep 25; after="$(restarts)"
-  if [ "$before" != "$after" ] || [ "$(grep -c ' running ' <<<"$after")" != 3 ]; then
+  if [ "$before" != "$after" ] || [ "$(grep -c ' running ' <<<"$after")" != 4 ]; then
     echo "Not stable: $after"; return 1
   fi
 }

@@ -1,0 +1,127 @@
+// SalesPilot: the one telemetry agent on the app server.
+// Env: MONITORING_HOST (private IP of the monitoring server), PG_EXPORTER_DSN,
+//      OTEL_CORS_ORIGIN (local only, e.g. http://localhost:3000).
+
+// ── 1. Receive OTLP from web, api, worker, beat and the browser ────────────
+otelcol.receiver.otlp "app" {
+  grpc { endpoint = "0.0.0.0:4317" }
+  http {
+    endpoint = "0.0.0.0:4318"
+    cors {
+      allowed_origins = [coalesce(sys.env("OTEL_CORS_ORIGIN"), "https://sales.mkmahmud.dev")]
+      allowed_headers = ["Content-Type", "traceparent", "tracestate"]
+    }
+  }
+  output {
+    metrics = [otelcol.processor.batch.app.input]
+    traces  = [otelcol.processor.batch.app.input]
+  }
+}
+
+otelcol.processor.batch "app" {
+  output {
+    metrics = [otelcol.exporter.prometheus.app.input]
+    traces  = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    endpoint = sys.env("MONITORING_HOST") + ":4317"
+    tls { insecure = true }
+  }
+}
+
+otelcol.exporter.prometheus "app" {
+  forward_to = [prometheus.remote_write.monitoring.receiver]
+}
+
+// ── 2. Scrape infrastructure ───────────────────────────────────────────────
+prometheus.exporter.unix "host" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/root"
+}
+
+prometheus.exporter.cadvisor "containers" {
+  docker_host = "unix:///var/run/docker.sock"
+}
+
+prometheus.exporter.redis "redis" {
+  redis_addr = "redis:6379"
+}
+
+prometheus.exporter.postgres "postgres" {
+  data_source_names = [sys.env("PG_EXPORTER_DSN")]
+}
+
+prometheus.scrape "infra" {
+  targets = array.concat(
+    prometheus.exporter.unix.host.targets,
+    prometheus.exporter.cadvisor.containers.targets,
+    prometheus.exporter.redis.redis.targets,
+    prometheus.exporter.postgres.postgres.targets,
+  )
+  forward_to      = [prometheus.remote_write.monitoring.receiver]
+  scrape_interval = "15s"
+}
+
+prometheus.scrape "caddy" {
+  targets    = [{"__address__" = "caddy:9180", "job" = "caddy"}]
+  forward_to = [prometheus.remote_write.monitoring.receiver]
+}
+
+prometheus.scrape "celery" {
+  targets    = [{"__address__" = "celery-exporter:9808", "job" = "celery"}]
+  forward_to = [prometheus.remote_write.monitoring.receiver]
+}
+
+prometheus.remote_write "monitoring" {
+  external_labels = { host = constants.hostname }
+  endpoint {
+    url            = "http://" + sys.env("MONITORING_HOST") + ":9090/api/v1/write"
+    send_exemplars = true
+  }
+}
+
+// ── 3. Container logs ──────────────────────────────────────────────────────
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.app.receiver]
+}
+
+loki.process "app" {
+  // API and worker logs are JSON. Level becomes a label; trace_id becomes
+  // structured metadata (searchable, but not a label: it would create a stream per trace).
+  stage.json {
+    expressions = { level = "level", trace_id = "trace_id" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  stage.structured_metadata {
+    values = { trace_id = "" }
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
+
+loki.write "monitoring" {
+  endpoint {
+    url = "http://" + sys.env("MONITORING_HOST") + ":3100/loki/api/v1/push"
+  }
+  external_labels = { host = constants.hostname }
+}
