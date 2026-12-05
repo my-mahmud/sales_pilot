@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents import get_graph_builder
 from app.agents.base import checkpointer_context
 from app.core.config import get_settings
-from app.exceptions.errors import NotFoundError, ValidationError
+from app.exceptions.errors import LLMProviderError, NotFoundError, ValidationError
 from app.models.ai.models import AIJob, AIOutput
 from app.models.enums import AIAgentTypeEnum, AIJobStatusEnum, AuditActionEnum, LLMProviderEnum
 from app.models.identity.models import User
@@ -38,6 +38,7 @@ from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.prompt_repository import PromptRepository
 from app.services.ai.ai_settings_service import AISettingsService
 from app.services.ai.cost_tracking_callback import CostTrackingCallbackHandler
+from app.services.ai.llm_metrics import AI_JOB_E2E, AI_JOBS_FINISHED
 from app.services.ai.prompt_service import PromptService, render_prompt
 from app.services.ai.system_prompts import SYSTEM_PROMPT_TEMPLATES
 
@@ -162,11 +163,18 @@ class AIJobService:
 
         input_data = job.input_data or {}
         started = time.monotonic()
-        cost_handler = CostTrackingCallbackHandler()
         provider = LLMProviderEnum(job.provider)
+        agent_label = job.job_type
         try:
-            api_key, base_url = await self.settings_service.resolve_credentials(organization_id, provider)
             agent_type = _resolve_agent_type(job)
+            agent_label = agent_type.value
+            cost_handler = CostTrackingCallbackHandler(
+                organization_id=str(organization_id),
+                agent_type=agent_label,
+                provider=provider,
+                model_name=job.model_name or "",
+            )
+            api_key, base_url = await self.settings_service.resolve_credentials(organization_id, provider)
             initial_state = _build_initial_state(job, input_data, provider, api_key, base_url)
 
             # A fresh checkpointer + compiled graph per invocation — see
@@ -188,6 +196,10 @@ class AIJobService:
             )
             await self._audit_system_event(job, "ai_job_failed", {"error": str(exc)})
             await self.db.commit()
+            # app/workers/ai_tasks.py retries while retry_count < ai_max_retries.
+            # Count the job once, on the attempt after which nobody retries it.
+            if job.retry_count >= get_settings().ai_max_retries:
+                record_job_finished(job, agent_label, provider.value, "failed", job_error_class(exc))
             raise
 
         latency_ms = int((time.monotonic() - started) * 1000)
@@ -207,6 +219,7 @@ class AIJobService:
         )
         await self._audit_system_event(job, "ai_job_completed", {"cost_usd": job.cost_usd})
         await self.db.commit()
+        record_job_finished(job, agent_label, provider.value, "completed", "none")
         return await self.require_job(job.id, organization_id)
 
     async def mark_retrying(self, job_id: uuid.UUID, organization_id: uuid.UUID) -> None:
@@ -362,3 +375,26 @@ def _stringify_values(payload: dict) -> dict:
     from app.core.utils import json_safe
 
     return json_safe(payload)
+
+
+def job_error_class(exc: BaseException) -> str:
+    """'user' failures (no API key, bad input) must not use up the error budget;
+    timeouts, provider 5xx and crashes are 'system' failures."""
+    if isinstance(exc, ValidationError):
+        return "user"
+    message = str(exc).lower()
+    if isinstance(exc, LLMProviderError) and any(
+        hint in message for hint in ("api key", "not configured", "invalid_api_key", "authentication")
+    ):
+        return "user"
+    return "system"
+
+
+def record_job_finished(job: AIJob, agent: str, provider: str, status: str, error_class: str) -> None:
+    attrs = {"agent": agent, "provider": provider, "status": status, "error_class": error_class}
+    AI_JOBS_FINISHED.add(1, attrs)
+    created_at = job.created_at
+    if created_at is not None:
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        AI_JOB_E2E.record((datetime.now(timezone.utc) - created_at).total_seconds(), attrs)

@@ -1,0 +1,48 @@
+# Local only: adds telemetry to docker-compose.yml. The monitoring stack runs from the
+# salespilot-observability repository (observability/, see its README).
+#   docker compose -f docker-compose.yml -f docker-compose.otel.yml up -d --build
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment=local
+  LOG_FORMAT: json
+
+services:
+  api:
+    environment: *otel-env
+  worker:
+    environment: *otel-env
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-E", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery", "--concurrency=4"]
+  beat:
+    environment: *otel-env
+  web:
+    build:
+      args:
+        NEXT_PUBLIC_OTEL_ENABLED: "true"
+        # No Caddy locally: the browser sends spans straight to Alloy.
+        NEXT_PUBLIC_OTEL_TRACES_URL: http://localhost:4318/v1/traces
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+
+  alloy:
+    image: grafana/alloy:latest
+    command: [run, /etc/alloy/config.alloy, --storage.path=/var/lib/alloy/data, --server.http.listen-addr=0.0.0.0:12345]
+    ports: ["4318:4318", "12345:12345"]   # 4318: browser spans; 12345: Alloy UI
+    environment:
+      MONITORING_HOST: host.docker.internal
+      PG_EXPORTER_DSN: postgresql://postgres:postgres@postgres:5432/ai_sales_agent?sslmode=disable
+      OTEL_CORS_ORIGIN: http://localhost:3000
+    extra_hosts: ["host.docker.internal:host-gateway"]   # needed on Linux, harmless elsewhere
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+
+  celery-exporter:
+    image: danihodovic/celery-exporter:latest
+    environment:
+      CE_BROKER_URL: redis://redis:6379/0
+    depends_on: [redis]
