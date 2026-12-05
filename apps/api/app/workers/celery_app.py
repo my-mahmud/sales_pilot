@@ -66,6 +66,25 @@ from app.core.config import get_settings
 # import time, before the first task ever runs.
 ensure_selector_event_loop_policy()
 
+from celery.signals import beat_init, worker_process_init  # noqa: E402
+
+from app.core.telemetry import setup_logging, setup_telemetry  # noqa: E402
+
+
+# The worker forks child processes. Exporters and their background threads do
+# not survive fork(), so each child sets up its own. The parent never runs tasks.
+@worker_process_init.connect(weak=False)
+def _init_worker_telemetry(*_args, **_kwargs):
+    setup_logging()
+    setup_telemetry("worker")
+
+
+@beat_init.connect(weak=False)
+def _init_beat_telemetry(*_args, **_kwargs):
+    setup_logging()
+    setup_telemetry("beat")
+
+
 # Same "must run once, before any task could hold an open transaction"
 # requirement as app/main.py's lifespan — see `bootstrap_checkpoint_tables`'s
 # docstring. In a real Celery worker process, this module is imported
@@ -108,6 +127,12 @@ celery_app.conf.update(
     task_soft_time_limit=get_settings().ai_job_timeout_seconds,
     task_acks_late=True,
     worker_prefetch_multiplier=1,
+    # celery-exporter (queue length, task rates, failures) reads these events.
+    worker_send_task_events=True,
+    task_send_sent_event=True,
+    # Keep our JSON log lines intact. Celery would otherwise prefix them with
+    # "[time: LEVEL/ForkPoolWorker-1]" and Loki could not parse the trace_id.
+    worker_hijack_root_logger=False,
     beat_schedule={
         "dispatch-due-scheduled-emails": {
             "task": "sending.dispatch_due_scheduled_emails",

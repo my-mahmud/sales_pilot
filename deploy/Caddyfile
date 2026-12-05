@@ -1,5 +1,8 @@
 {
 	email {$ACME_EMAIL}
+	metrics {
+		per_host
+	}
 }
 
 {$DOMAIN} {
@@ -11,6 +14,15 @@
 		max_size 30MB
 	}
 
+	# Browser spans. Only the traces path; small bodies.
+	handle /otel/v1/traces {
+		request_body {
+			max_size 512KB
+		}
+		rewrite * /v1/traces
+		reverse_proxy alloy:4318
+	}
+
 	# WebSockets (/api/v1/ws/...) need no extra configuration in Caddy.
 	handle /api/* {
 		reverse_proxy api:8000
@@ -18,4 +30,9 @@
 	handle {
 		reverse_proxy web:3000
 	}
+}
+
+# Metrics for Alloy. Only reachable inside the Docker network: 9180 is not in "ports:".
+:9180 {
+	metrics
 }

@@ -15,6 +15,11 @@ x-api: &api
     REDIS_URL: redis://redis:6379/0
     # Only Caddy can reach the API, so its X-Forwarded-For is trusted.
     FORWARDED_ALLOW_IPS: "*"
+    # Telemetry goes to Alloy (deploy/alloy/config.alloy), which forwards it.
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+    OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+    OTEL_SEMCONV_STABILITY_OPT_IN: http
+    OTEL_RESOURCE_ATTRIBUTES: deployment.environment=production,service.version=${IMAGE_TAG}
   restart: unless-stopped
   logging: *logging
   depends_on:
@@ -38,6 +43,10 @@ services:
   web:
     image: ${ECR_REGISTRY:?}/salespilot-web:${IMAGE_TAG:?}
     restart: unless-stopped
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_RESOURCE_ATTRIBUTES: deployment.environment=production,service.version=${IMAGE_TAG}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
@@ -60,6 +69,7 @@ services:
       - -A
       - app.workers.celery_app
       - worker
+      - -E            # task events, read by celery-exporter
       - --loglevel=info
       - -Q
       - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
@@ -104,6 +114,38 @@ services:
       retries: 20
     logging: *logging
 
+  # ── Observability (docs: salespilot-observability repository) ──────────
+  # One agent: receives OTLP from web/api/worker/beat/browser, scrapes the host,
+  # containers, Postgres, Redis, Caddy and Celery, ships container logs, and
+  # sends everything to the monitoring server at MONITORING_HOST.
+  alloy:
+    image: grafana/alloy:latest          # pin after the first start (docker compose images)
+    restart: unless-stopped
+    command: [run, /etc/alloy/config.alloy, --storage.path=/var/lib/alloy/data, --server.http.listen-addr=0.0.0.0:12345]
+    environment:
+      MONITORING_HOST: ${MONITORING_HOST:?}
+      PG_EXPORTER_DSN: postgresql://monitoring:${PG_MONITOR_PASSWORD:?}@postgres:5432/salespilot?sslmode=disable
+    volumes:
+      - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro,rslave
+      - alloy_data:/var/lib/alloy/data
+    mem_limit: 400m
+    logging: *logging
+
+  celery-exporter:
+    image: danihodovic/celery-exporter:latest   # pin after the first start
+    restart: unless-stopped
+    environment:
+      CE_BROKER_URL: redis://redis:6379/0
+    depends_on:
+      redis: { condition: service_healthy }
+    mem_limit: 150m
+    logging: *logging
+
 volumes:
   caddy_data: {}
   caddy_config: {}
+  alloy_data: {}

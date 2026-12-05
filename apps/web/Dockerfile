@@ -8,7 +8,13 @@ WORKDIR /app/apps/web
 # Next.js inlines NEXT_PUBLIC_* into the browser bundle at build time, so it must
 # be a --build-arg; a runtime environment variable has no effect on it.
 ARG NEXT_PUBLIC_API_URL
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NEXT_TELEMETRY_DISABLED=1
+# Browser tracing (src/lib/telemetry/browser.ts). Off unless the build turns it on.
+ARG NEXT_PUBLIC_OTEL_ENABLED=false
+ARG NEXT_PUBLIC_OTEL_TRACES_URL=
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_PUBLIC_OTEL_ENABLED=${NEXT_PUBLIC_OTEL_ENABLED} \
+    NEXT_PUBLIC_OTEL_TRACES_URL=${NEXT_PUBLIC_OTEL_TRACES_URL} \
+    NEXT_TELEMETRY_DISABLED=1
 RUN npm run build && cp -r .next/static .next/standalone/apps/web/.next/static
 
 # Only the standalone server: no sources, no dev dependencies, not root.

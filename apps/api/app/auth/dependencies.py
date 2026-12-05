@@ -20,6 +20,7 @@ import uuid
 from dataclasses import dataclass
 
 from fastapi import Depends, Request
+from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -107,6 +108,9 @@ async def get_auth_context(
 
 
 async def get_current_user(ctx: AuthContext = Depends(get_auth_context)) -> User:
+    # Every authenticated request carries its tenant, so Tempo can answer
+    # "all slow requests of tenant X".
+    trace.get_current_span().set_attribute("salespilot.organization_id", str(ctx.user.organization_id))
     return ctx.user
 
 

@@ -2,17 +2,25 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from app.agents.base import bootstrap_checkpoint_tables
-from app.api.v1.router import router
-from app.api.v1.ws_ai_jobs import router as ws_ai_jobs_router
-from app.core.asyncio_compat import ensure_selector_event_loop_policy
-from app.core.config import get_settings
-from app.database.base import Base
-from app.database.session import engine
-from app.exceptions.handlers import register_exception_handlers
+from app.core.telemetry import setup_logging, setup_telemetry, telemetry_enabled
+
+# Before anything below creates a database engine (app.database.session does it at import).
+setup_logging()
+setup_telemetry("api")
+
+from fastapi import FastAPI, Request  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+from opentelemetry import trace  # noqa: E402
+
+from app.agents.base import bootstrap_checkpoint_tables  # noqa: E402
+from app.api.v1.router import router  # noqa: E402
+from app.api.v1.ws_ai_jobs import router as ws_ai_jobs_router  # noqa: E402
+from app.core.asyncio_compat import ensure_selector_event_loop_policy  # noqa: E402
+from app.core.config import get_settings  # noqa: E402
+from app.database.base import Base  # noqa: E402,F401
+from app.database.session import engine  # noqa: E402,F401
+from app.exceptions.handlers import register_exception_handlers  # noqa: E402
 
 # The AI LangGraph engine's Postgres checkpointer needs a selector-based loop
 # on Windows. This only bites when the loop doesn't exist yet at import time —
@@ -55,7 +63,10 @@ app.add_middleware(
     allow_origins=[str(origin) for origin in settings.cors_origins],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    # traceparent/tracestate: the browser starts the trace (see apps/web/src/lib/telemetry).
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-CSRF-Token", "traceparent", "tracestate"],
+    # Lets the browser read the trace ID when the API is on another origin.
+    expose_headers=["X-Request-ID", "X-Trace-Id"],
 )
 
 
@@ -67,6 +78,10 @@ async def security_and_request_id(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # Paste this into Grafana → Explore → Tempo to open the whole request.
+    span_context = trace.get_current_span().get_span_context()
+    if span_context.is_valid:
+        response.headers["X-Trace-Id"] = format(span_context.trace_id, "032x")
     return response
 
 
@@ -77,3 +92,13 @@ app.include_router(router, prefix=settings.api_v1_prefix)
 # HTTP-only and never run for a WS handshake — ws_ai_jobs.py does its own
 # auth (see `_extract_ws_token`) since there's no middleware chain to lean on.
 app.include_router(ws_ai_jobs_router, prefix=settings.api_v1_prefix)
+
+# Last, so the OpenTelemetry middleware wraps every middleware above.
+if telemetry_enabled():
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    FastAPIInstrumentor.instrument_app(
+        app,
+        excluded_urls="api/v1/health/live,api/v1/health/ready",
+        exclude_spans=["receive", "send"],  # one span per request, not one per ASGI message
+    )

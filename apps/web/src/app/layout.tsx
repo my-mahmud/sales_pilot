@@ -3,6 +3,7 @@ import { Inter, Poppins } from "next/font/google";
 import "@/styles/globals.css";
 import { AppProviders } from "@/providers/app-providers";
 import { Toaster } from "@/components/ui/sonner";
+import { BrowserTelemetry } from "@/components/telemetry/browser-telemetry";
 
 /**
  * Inter is the default UI font (body copy, controls, tables — everything).
@@ -33,6 +34,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning className={`${inter.variable} ${poppins.variable}`}>
       <body>
+        <BrowserTelemetry />
         <AppProviders>
           {children}
           <Toaster />
