@@ -17,3 +17,4 @@ deploy/*.secrets.json
 postgres_data/
 redis_data/
 prompts/
+aws.txt
