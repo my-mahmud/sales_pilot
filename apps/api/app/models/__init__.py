@@ -18,6 +18,9 @@ from app.models.identity.models import (  # noqa: F401,E501
 from app.models.crm.models import (  # noqa: F401
     Company, Contact, Lead, LeadScore, Tag, LeadTag, Note, Activity, Attachment,
 )
+from app.models.crm.acquisition import (  # noqa: F401
+    LeadSource, ImportJob, ImportRow,
+)
 from app.models.campaigns.models import (  # noqa: F401
     Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
 )
