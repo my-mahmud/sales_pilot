@@ -169,7 +169,7 @@ export interface CompanyEmployeeResponse {
   full_name: string;
   job_title: string | null;
   department: string | null;
-  email: string;
+  email: string | null;
   phone: string | null;
   status: string;
   is_decision_maker: boolean | null;

@@ -85,6 +85,7 @@ export {
   UserPlus,
   UserMinus,
   Users,
+  ContactRound,
   Building2,
   Mail,
   MailWarning,

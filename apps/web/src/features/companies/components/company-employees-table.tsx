@@ -108,7 +108,7 @@ export function CompanyEmployeesTable({ companyId }: CompanyEmployeesTableProps)
                   </TableCell>
                   <TableCell className="text-body-sm text-foreground">{employee.job_title || "—"}</TableCell>
                   <TableCell className="text-body-sm text-foreground">{employee.department || "—"}</TableCell>
-                  <TableCell className="text-body-sm text-foreground">{employee.email}</TableCell>
+                  <TableCell className="text-body-sm text-foreground">{employee.email || "—"}</TableCell>
                   <TableCell className="text-body-sm text-foreground">{employee.phone || "—"}</TableCell>
                   <TableCell>
                     <StatusBadge tone={employee.status === "active" ? "success" : "neutral"}>

@@ -30,11 +30,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    Boolean, DateTime, Float, ForeignKey, Index, Integer,
+    Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer,
     String, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.models.base import Base, BaseModel
 from app.models.enums import ActivityTypeEnum, CompanySizeEnum, CompanyStatusEnum, LeadStatusEnum
@@ -213,7 +213,9 @@ class Contact(BaseModel):
     # Phase 1 decision), so a contact can be created from email alone.
     first_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     last_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    # Optional since the Contacts module: a contact needs an email, or a
+    # first name plus a phone (CRM decision 7, ck_contacts_identity below).
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     email_normalized: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True,
         comment="lower(trim(email)) — the duplicate-match key (see services/crm/normalization.py)"
@@ -223,6 +225,12 @@ class Contact(BaseModel):
         comment="Result of email validation check (None = not yet checked)"
     )
     phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    normalized_phone: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="E.164-style match key from services/crm/normalization.py"
+    )
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     job_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     linkedin_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
@@ -265,11 +273,32 @@ class Contact(BaseModel):
             unique=True, postgresql_where=text("deleted_at IS NULL"),
         ),
         Index("ix_contacts_org_company", "organization_id", "company_id"),
+        CheckConstraint(
+            "email_normalized IS NOT NULL OR (first_name IS NOT NULL AND normalized_phone IS NOT NULL)",
+            name="ck_contacts_identity",
+        ),
     )
+
+    # Keep the match keys in step with the values, whichever code sets them.
+    # (Bulk inserts that bypass the ORM, like the ingestion pipeline's
+    # ON CONFLICT insert, set the keys themselves.)
+    @validates("email")
+    def _sync_email_normalized(self, _key: str, value: Optional[str]) -> Optional[str]:
+        from app.services.crm.normalization import normalize_email
+
+        self.email_normalized = normalize_email(value)
+        return value
+
+    @validates("phone")
+    def _sync_normalized_phone(self, _key: str, value: Optional[str]) -> Optional[str]:
+        from app.services.crm.normalization import normalize_phone
+
+        self.normalized_phone = normalize_phone(value)
+        return value
 
     @property
     def full_name(self) -> str:
-        return " ".join(part for part in (self.first_name, self.last_name) if part) or self.email
+        return " ".join(part for part in (self.first_name, self.last_name) if part) or self.email or ""
 
 
 class Lead(BaseModel):

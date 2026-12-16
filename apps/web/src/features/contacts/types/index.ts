@@ -1,0 +1,86 @@
+export type ContactLifecycleStatus = "new" | "active" | "qualified" | "disqualified" | "customer";
+
+export const CONTACT_LIFECYCLE_CHOICES: ContactLifecycleStatus[] = [
+  "new",
+  "active",
+  "qualified",
+  "disqualified",
+  "customer",
+];
+
+export const CONTACT_LIFECYCLE_LABELS: Record<ContactLifecycleStatus, string> = {
+  new: "New",
+  active: "Active",
+  qualified: "Qualified",
+  disqualified: "Disqualified",
+  customer: "Customer",
+};
+
+export const CONTACT_SOURCE_LABELS: Record<string, string> = {
+  manual: "Manual",
+  csv_import: "CSV import",
+  google_sheet: "Google Sheet",
+  api: "API",
+  lead_backfill: "From leads",
+};
+
+export interface ContactResponse {
+  id: string;
+  first_name: string | null;
+  last_name: string | null;
+  full_name: string;
+  email: string | null;
+  phone: string | null;
+  job_title: string | null;
+  department: string | null;
+  linkedin_url: string | null;
+  twitter_handle: string | null;
+  country: string | null;
+  timezone: string | null;
+  is_decision_maker: boolean | null;
+  lifecycle_status: ContactLifecycleStatus;
+  company: { id: string; name: string } | null;
+  owner: { id: string; full_name: string; email: string } | null;
+  source: string | null;
+  source_ref: string | null;
+  import_job_id: string | null;
+  lead_count: number;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ContactPayload {
+  first_name?: string | null;
+  last_name?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  job_title?: string | null;
+  department?: string | null;
+  linkedin_url?: string | null;
+  country?: string | null;
+  is_decision_maker?: boolean | null;
+  company_id?: string | null;
+  owner_id?: string | null;
+  lifecycle_status?: ContactLifecycleStatus;
+}
+
+export type ContactSortField = "created_at" | "updated_at" | "first_name" | "last_name" | "email" | "lifecycle_status";
+
+export interface ContactsQuery {
+  search?: string;
+  lifecycle_status?: string[];
+  source?: string[];
+  company_id?: string;
+  archived?: boolean;
+  sort_by?: ContactSortField;
+  sort_desc?: boolean;
+  page?: number;
+  page_size?: number;
+}
+
+export interface PaginationMeta {
+  page: number;
+  page_size: number;
+  total: number;
+}

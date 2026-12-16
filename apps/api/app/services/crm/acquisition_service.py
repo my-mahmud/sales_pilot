@@ -31,7 +31,7 @@ from app.models.crm.models import Activity, Contact, Lead
 from app.models.enums import ActivityTypeEnum, LeadStatusEnum
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.tag_repository import TagRepository
-from app.services.crm.normalization import clean_text, is_valid_email, normalize_email
+from app.services.crm.normalization import clean_text, is_valid_email, normalize_email, normalize_phone
 
 Outcome = Literal["created", "skipped_duplicate", "failed"]
 
@@ -226,6 +226,7 @@ class AcquisitionService:
             value = fields.get(key)
             if value not in (None, ""):
                 values[key] = str(value)[: Contact.__table__.c[key].type.length]
+        values["normalized_phone"] = normalize_phone(values.get("phone"))
         statement = (
             pg_insert(Contact)
             .values(**values)
