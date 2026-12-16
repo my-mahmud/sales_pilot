@@ -13,9 +13,12 @@ import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-selec
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Archive, ArchiveRestore, Pencil, Users } from "@/icons";
+import { Archive, ArchiveRestore, MailCheck, Pencil, Users } from "@/icons";
 import { CompaniesTablePagination } from "@/features/companies/components/companies-table-pagination";
 import { usePermissions } from "@/features/auth/hooks/use-permissions";
+import { VerificationBadge } from "@/features/verification/components/verification-badge";
+import { VerifyEmailDialog } from "@/features/verification/components/verify-email-dialog";
+import { STATUS_LABELS } from "@/features/verification/types";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { getInitials } from "@/lib/utils";
 import { useContactMutations, useContacts } from "../hooks/use-contacts";
@@ -46,6 +49,10 @@ const SOURCE_OPTIONS: MultiSelectOption[] = Object.entries(CONTACT_SOURCE_LABELS
   label,
 }));
 
+const VERIFICATION_OPTIONS: MultiSelectOption[] = (
+  ["valid", "invalid", "risky", "catch_all", "unknown", "error", "unverified"] as const
+).map((status) => ({ value: status, label: STATUS_LABELS[status] }));
+
 const SORTABLE: ContactSortField[] = ["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"];
 
 export interface ContactsTableProps {
@@ -58,6 +65,8 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   const debouncedSearch = useDebouncedValue(search, 350);
   const [lifecycleFilter, setLifecycleFilter] = useState<string[]>([]);
   const [sourceFilter, setSourceFilter] = useState<string[]>([]);
+  const [verificationFilter, setVerificationFilter] = useState<string[]>([]);
+  const [verifyContactIds, setVerifyContactIds] = useState<string[] | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [sorting, setSorting] = useState<SortingState>([{ id: "created_at", desc: true }]);
   const [page, setPage] = useState(1);
@@ -66,6 +75,8 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   const { hasPermission } = usePermissions();
   const canUpdate = hasPermission("contacts.update");
   const canArchive = hasPermission("contacts.delete");
+  const canVerify = hasPermission("verification.run");
+  const canBulkVerify = hasPermission("verification.bulk");
   const { archive, restore } = useContactMutations();
 
   const sortId = sorting[0]?.id as ContactSortField | undefined;
@@ -74,13 +85,14 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
       search: debouncedSearch || undefined,
       lifecycle_status: lifecycleFilter.length ? lifecycleFilter : undefined,
       source: sourceFilter.length ? sourceFilter : undefined,
+      verification_status: verificationFilter.length ? verificationFilter : undefined,
       archived: showArchived || undefined,
       sort_by: sortId && SORTABLE.includes(sortId) ? sortId : "created_at",
       sort_desc: sorting[0]?.desc ?? true,
       page,
       page_size: pageSize,
     }),
-    [debouncedSearch, lifecycleFilter, sourceFilter, showArchived, sortId, sorting, page, pageSize],
+    [debouncedSearch, lifecycleFilter, sourceFilter, verificationFilter, showArchived, sortId, sorting, page, pageSize],
   );
 
   const { contacts, meta, isLoading } = useContacts(query);
@@ -118,6 +130,21 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
             )}
           </div>
         ),
+      },
+      {
+        id: "email_verification",
+        header: "Email check",
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.email ? (
+            <VerificationBadge
+              status={row.original.email_verification_status}
+              verifiedAt={row.original.email_verified_at}
+              verifiedBy={row.original.email_verified_by}
+            />
+          ) : (
+            <span className="text-caption text-muted-foreground">No email</span>
+          ),
       },
       {
         id: "company",
@@ -187,13 +214,20 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         enableHiding: false,
         cell: ({ row }) => {
           const contact = row.original;
-          if (!canUpdate && !canArchive) return null;
+          const canVerifyRow = canVerify && Boolean(contact.email);
+          if (!canUpdate && !canArchive && !canVerifyRow) return null;
           return (
             <DataTableRowActions>
               {canUpdate && (
                 <DropdownMenuItem onSelect={() => onEditContact(contact)}>
                   <Pencil className="size-4" />
                   Edit
+                </DropdownMenuItem>
+              )}
+              {canVerifyRow && (
+                <DropdownMenuItem onSelect={() => setVerifyContactIds([contact.id])}>
+                  <MailCheck className="size-4" />
+                  Verify email
                 </DropdownMenuItem>
               )}
               {canArchive && (
@@ -209,7 +243,7 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         },
       },
     ],
-    [archive, restore, canUpdate, canArchive, onEditContact],
+    [archive, restore, canUpdate, canArchive, canVerify, onEditContact],
   );
 
   const table = useReactTable({
@@ -229,7 +263,10 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   });
 
   const visibleColumnCount = table.getVisibleFlatColumns().length;
-  const isFiltered = Boolean(debouncedSearch || lifecycleFilter.length || sourceFilter.length || showArchived);
+  const isFiltered = Boolean(
+    debouncedSearch || lifecycleFilter.length || sourceFilter.length || verificationFilter.length || showArchived,
+  );
+  const pageContactIdsWithEmail = contacts.filter((contact) => contact.email).map((contact) => contact.id);
 
   return (
     <div className="flex flex-col rounded-lg border border-border bg-card">
@@ -263,6 +300,27 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
               placeholder="Source"
               className="w-40"
             />
+            <MultiSelect
+              options={VERIFICATION_OPTIONS}
+              values={verificationFilter}
+              onValuesChange={(values) => {
+                setVerificationFilter(values);
+                setPage(1);
+              }}
+              placeholder="Email check"
+              className="w-40"
+            />
+            {canBulkVerify && pageContactIdsWithEmail.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setVerifyContactIds(pageContactIdsWithEmail)}
+              >
+                <MailCheck className="size-4" />
+                Verify this page
+              </Button>
+            )}
             <Button
               type="button"
               variant={showArchived ? "soft" : "outline"}
@@ -335,6 +393,14 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
           </TableBody>
         </Table>
       </div>
+      <VerifyEmailDialog
+        open={verifyContactIds !== null}
+        onOpenChange={(open) => {
+          if (!open) setVerifyContactIds(null);
+        }}
+        target="contact"
+        ids={verifyContactIds ?? []}
+      />
       <CompaniesTablePagination
         meta={meta}
         selectedCount={0}

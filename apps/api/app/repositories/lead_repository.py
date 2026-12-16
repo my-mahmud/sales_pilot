@@ -133,6 +133,7 @@ class LeadRepository:
         created_to: datetime | None = None,
         updated_from: datetime | None = None,
         updated_to: datetime | None = None,
+        verification_status: list[str] | None = None,
         sort_by: str = "created_at",
         sort_desc: bool = True,
         page: int = 1,
@@ -163,6 +164,13 @@ class LeadRepository:
 
         if status:
             conditions.append(Lead.status.in_(status))
+        if verification_status:
+            # "unverified" = never checked (NULL).
+            named = [s for s in verification_status if s != "unverified"]
+            verification_conditions = [Lead.email_verification_status.in_(named)] if named else []
+            if "unverified" in verification_status:
+                verification_conditions.append(Lead.email_verification_status.is_(None))
+            conditions.append(or_(*verification_conditions))
         if source:
             conditions.append(Lead.source.in_(source))
         if owner_ids:

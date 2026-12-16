@@ -116,6 +116,9 @@ async def list_leads(
     created_to: datetime | None = Query(default=None),
     updated_from: datetime | None = Query(default=None),
     updated_to: datetime | None = Query(default=None),
+    verification_status: list[str] | None = Query(
+        default=None, description="valid, invalid, risky, catch_all, unknown, error, unverified"
+    ),
     sort_by: Literal[
         "name",
         "company",
@@ -152,6 +155,7 @@ async def list_leads(
         created_to=created_to,
         updated_from=updated_from,
         updated_to=updated_to,
+        verification_status=verification_status,
         sort_by=sort_by,
         sort_desc=sort_desc,
         page=page,

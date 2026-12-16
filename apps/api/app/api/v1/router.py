@@ -24,12 +24,15 @@ from app.api.v1 import (
     reports,
     track,
     unsubscribe,
+    verification,
     webhooks,
 )
 
 router = APIRouter()
 router.include_router(auth.router)
 router.include_router(organizations.router)
+# Before leads/contacts: owns /leads/bulk/verify-email and /contacts/bulk/verify-email.
+router.include_router(verification.router)
 router.include_router(leads.router)
 router.include_router(lead_sources.router)
 router.include_router(companies.router)

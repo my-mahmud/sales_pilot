@@ -133,6 +133,8 @@ class ActivityTypeEnum(str, enum.Enum):
     COMPANY_DELETED = "company_deleted"
     LEAD_LINKED = "lead_linked"
     CONTACT_LINKED = "contact_linked"
+    # CRM Phase 2: email verification run finished (services/verification/runner.py)
+    EMAIL_VERIFICATION_COMPLETED = "email_verification_completed"
 
 
 class CompanySizeEnum(str, enum.Enum):

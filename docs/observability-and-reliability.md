@@ -2776,7 +2776,7 @@ docker run --rm -v "$PWD/deploy/alloy:/cfg:ro" grafana/alloy:latest fmt /cfg/con
       - -E
       - --loglevel=info
       - -Q
-      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery
       - --concurrency=2
 ```
 
@@ -3084,7 +3084,7 @@ services:
     environment: *otel-env
   worker:
     environment: *otel-env
-    command: ["celery", "-A", "app.workers.celery_app", "worker", "-E", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery", "--concurrency=4"]
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-E", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery", "--concurrency=4"]
   beat:
     environment: *otel-env
   web:

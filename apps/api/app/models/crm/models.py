@@ -224,6 +224,16 @@ class Contact(BaseModel):
         Boolean, nullable=True,
         comment="Result of email validation check (None = not yet checked)"
     )
+    # Latest email verification verdict (CRM Phase 2, models/crm/verification.py).
+    # email_valid above is derived from it: valid -> true, invalid -> false.
+    email_verification_status: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True,
+        comment="valid, invalid, risky, catch_all, unknown, error (NULL = never verified)"
+    )
+    email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_verified_by: Mapped[Optional[str]] = mapped_column(
+        String(30), nullable=True, comment="Provider whose result set the verdict"
+    )
     phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     normalized_phone: Mapped[Optional[str]] = mapped_column(
         String(20), nullable=True, comment="E.164-style match key from services/crm/normalization.py"
@@ -273,6 +283,7 @@ class Contact(BaseModel):
             unique=True, postgresql_where=text("deleted_at IS NULL"),
         ),
         Index("ix_contacts_org_company", "organization_id", "company_id"),
+        Index("ix_contacts_org_verification", "organization_id", "email_verification_status"),
         CheckConstraint(
             "email_normalized IS NOT NULL OR (first_name IS NOT NULL AND normalized_phone IS NOT NULL)",
             name="ck_contacts_identity",
@@ -353,6 +364,10 @@ class Lead(BaseModel):
     first_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     last_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    # Latest email verification verdict for this email (see Contact).
+    email_verification_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    email_verified_by: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     job_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     website: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
@@ -440,6 +455,7 @@ class Lead(BaseModel):
         Index("ix_leads_created_at", "created_at"),
         Index("ix_leads_org_archived", "organization_id", "is_archived"),
         Index("ix_leads_org_favorite", "organization_id", "is_favorite"),
+        Index("ix_leads_org_verification", "organization_id", "email_verification_status"),
         # Duplicate check on every ingested row: `lower(email)` per org.
         Index("ix_leads_org_lower_email", "organization_id", text("lower(email)")),
     )

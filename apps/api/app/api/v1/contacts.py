@@ -35,6 +35,9 @@ async def list_contacts(
     company_id: uuid.UUID | None = Query(default=None),
     owner_id: uuid.UUID | None = Query(default=None),
     source: list[str] | None = Query(default=None),
+    verification_status: list[str] | None = Query(
+        default=None, description="valid, invalid, risky, catch_all, unknown, error, unverified"
+    ),
     archived: bool = Query(default=False, description="true lists archived contacts only"),
     sort_by: Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"] = Query(
         default="created_at"
@@ -53,6 +56,7 @@ async def list_contacts(
         company_id=company_id,
         owner_id=owner_id,
         source=source,
+        verification_status=verification_status,
         archived=archived,
         sort_by=sort_by,
         sort_desc=sort_desc,
