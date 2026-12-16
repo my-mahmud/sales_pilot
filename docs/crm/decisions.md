@@ -35,7 +35,7 @@ follow from the answers and can be changed before Phase 1 starts.
 | P1-5 | Schedule | **Many sources per org, each with its own daily time + timezone**, a "Run now" button and run history. | Owner |
 | P1-6 | Duplicate email (already a lead in the org, or earlier in the same file) | **Skip and log** with row number and reason; the existing lead is not changed. | Owner |
 | P1-7 | Rows without email | **Rejected** ("Email is required."). Applies to CSV and sheet rows. | Owner |
-| P1-8 | Single entry with a duplicate email | **409 Conflict** with `existing_lead_id`; email still optional for single entry (unchanged form). | Default — confirm |
+| P1-8 | Single entry with a duplicate email | **Blocked: 409 Conflict** with `existing_lead_id`, same rule as CSV and Sheet. Email still optional for single entry (unchanged form). | Owner (2026-12-16) |
 
 Decision 7 above (contact = email or first name + phone) still applies to manual
 *contact* creation, which arrives with the Contacts screens later in Phase 1.

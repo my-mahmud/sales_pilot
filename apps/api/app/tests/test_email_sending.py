@@ -261,9 +261,19 @@ async def test_prior_hard_bounce_suppresses_send(
     email_row.current_status = "bounced"  # simulate a prior hard bounce to this address
     await db.commit()
 
-    lead2, email2 = await _create_draft_email(
-        client, db, lead=await _create_lead(client, email=email_row.to_email, first_name="Grace2")
+    # A second lead for the same address. The API now rejects duplicate emails
+    # (CRM Phase 1), but such leads can still exist (rows created before the
+    # rule, or campaign-linked leads), so insert it directly: the bounce must
+    # still block sending to the address from any lead.
+    first_lead = await db.get(Lead, uuid.UUID(lead["id"]))
+    twin = Lead(
+        organization_id=first_lead.organization_id, first_name="Grace2", last_name="Hopper",
+        email=email_row.to_email, job_title="VP Engineering", company_name="Acme Corp",
+        status="new", source="manual",
     )
+    db.add(twin)
+    await db.commit()
+    lead2, email2 = await _create_draft_email(client, db, lead={"id": str(twin.id)})
     blocked = await client.post(f"/api/v1/leads/{lead2['id']}/emails/{email2['id']}/send")
     assert blocked.status_code == 400
     assert len(stub.calls) == 0
