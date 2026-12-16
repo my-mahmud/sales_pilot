@@ -1,0 +1,70 @@
+# Local development: picked up automatically by `docker compose up` (Compose
+# merges docker-compose.yml with this file). Production never reads it — the
+# deploy scripts pass -f docker-compose.prod.yml explicitly.
+#
+# What it changes:
+#   - the source folders are mounted into the containers, so a save on the host
+#     is seen at once — no image rebuild;
+#   - api: runs pending Alembic migrations, then uvicorn --reload;
+#   - worker / beat: restarted by watchfiles when a .py file under app/ changes;
+#   - web: `next dev` (hot reload) instead of the production build.
+#
+# File-change events do not cross from a Windows drive into Linux containers,
+# so every watcher polls (WATCHFILES_FORCE_POLLING / WATCHPACK_POLLING).
+#
+# Rebuild only when dependencies change (pyproject.toml / constraints.txt /
+# package-lock.json):  docker compose up -d --build -V
+# (-V renews the node_modules volumes so the new packages are used.)
+#
+# To run the production-style images locally instead:
+#   docker compose -f docker-compose.yml up --build
+
+x-api-dev: &api-dev
+  volumes:
+    - ./apps/api:/app
+    - api_uploads:/app/uploads
+  environment:
+    - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ai_sales_agent
+    - REDIS_URL=redis://redis:6379/0
+    - REACHER_BASE_URL=http://reacher:8080
+    - WATCHFILES_FORCE_POLLING=true
+
+services:
+  api:
+    <<: *api-dev
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir app
+
+  worker:
+    <<: *api-dev
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery --concurrency=4
+      - app
+
+  beat:
+    <<: *api-dev
+    command:
+      - watchfiles
+      - --filter
+      - python
+      # The schedule file lives in /tmp so it is not written into the mounted source.
+      - celery -A app.workers.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
+      - app
+
+  web:
+    build:
+      target: dev
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+      - WATCHPACK_POLLING=true
+    volumes:
+      - .:/app
+      # Linux packages from the image, not the Windows ones on the host.
+      - /app/node_modules
+      - /app/apps/web/node_modules
+      - /app/apps/web/.next
