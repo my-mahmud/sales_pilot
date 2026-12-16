@@ -42,9 +42,11 @@ export interface ImportJobResponse {
   trigger: "manual" | "schedule" | "run_now";
   status: ImportJobStatus;
   total_rows: number;
+  processed_rows: number;
   created_count: number;
   skipped_count: number;
   failed_count: number;
+  file_name: string | null;
   started_at: string | null;
   completed_at: string | null;
   error_code: string | null;

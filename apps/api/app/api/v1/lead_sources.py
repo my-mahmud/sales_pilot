@@ -27,9 +27,17 @@ from app.schemas.lead_sources import (
     serialize_import_row,
     serialize_lead_source,
 )
+from app.services.crm.csv_import_service import CsvImportService
 from app.services.crm.lead_source_service import LeadSourceService
 
 router = APIRouter(tags=["lead-sources"])
+
+
+def _dispatch_import(job_id: uuid.UUID) -> None:
+    """Hand a queued CSV import to the worker. Module-level so tests can replace it."""
+    from app.workers.import_tasks import enqueue_import
+
+    enqueue_import(job_id)
 
 
 def _dispatch_sync(job_id: uuid.UUID) -> None:
@@ -130,13 +138,14 @@ async def run_lead_source_now(
 @router.get("/imports", response_model=ApiResponse[list[ImportJobResponse]])
 async def list_imports(
     lead_source_id: uuid.UUID | None = Query(default=None),
+    job_type: Literal["csv_import", "google_sheet_sync"] | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     user: User = Depends(require_permission("leads", "import")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[list[ImportJobResponse]]:
     jobs, total = await LeadSourceService(db).list_jobs(
-        user.organization_id, source_id=lead_source_id, page=page, page_size=page_size
+        user.organization_id, source_id=lead_source_id, job_type=job_type, page=page, page_size=page_size
     )
     return ApiResponse(
         data=[serialize_import_job(j) for j in jobs],
@@ -170,3 +179,34 @@ async def list_import_rows(
         data=[serialize_import_row(r) for r in rows],
         meta={"page": page, "page_size": page_size, "total": total},
     )
+
+
+@router.get("/imports/{job_id}/errors")
+async def download_import_problems(
+    job_id: uuid.UUID,
+    user: User = Depends(require_permission("leads", "import")),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Failed and duplicate rows as CSV: reason first, then the original columns."""
+    job = await LeadSourceService(db).get_job(user.organization_id, job_id)
+    content = await CsvImportService(db).problem_rows_csv(job)
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="import-{job.id}-problems.csv"'},
+    )
+
+
+@router.post(
+    "/imports/{job_id}/retry", response_model=ApiResponse[ImportJobResponse], status_code=status.HTTP_202_ACCEPTED
+)
+async def retry_import(
+    job_id: uuid.UUID,
+    user: User = Depends(require_permission("leads", "import")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[ImportJobResponse]:
+    """Continue a failed CSV import from the first row it didn't finish."""
+    job = await LeadSourceService(db).get_job(user.organization_id, job_id)
+    job = await CsvImportService(db).retry(job)
+    _dispatch_import(job.id)
+    return ApiResponse(data=serialize_import_job(job), message="Import queued again.")

@@ -268,7 +268,7 @@ class LeadSourceService:
             chunk = records[start:start + INGEST_CHUNK_SIZE]
             # Plan limit: count only rows that would actually create a lead.
             await acquisition.lock_organization(source.organization_id)
-            candidates = await self._count_new_candidates(acquisition, source.organization_id, chunk)
+            candidates = await acquisition.count_new_lead_candidates(source.organization_id, chunk)
             if candidates:
                 await entitlements.check_limit(source.organization_id, "leads", amount=candidates)
             results = await acquisition.ingest(
@@ -288,18 +288,6 @@ class LeadSourceService:
         await self.db.commit()
 
     @staticmethod
-    async def _count_new_candidates(acquisition: AcquisitionService, organization_id: uuid.UUID, chunk) -> int:
-        emails: list[str] = []
-        for record in chunk:
-            if record.errors:
-                continue
-            email, error = acquisition.validate_email_field(record.fields.get("email"))
-            if email and not error:
-                emails.append(email)
-        existing = await acquisition.existing_lead_ids_by_email(organization_id, emails)
-        return len({e for e in emails if e not in existing})
-
-    @staticmethod
     def _record_source_result(source: LeadSource | None, job: ImportJob) -> None:
         if source is None:
             return
@@ -311,11 +299,19 @@ class LeadSourceService:
     # ─── History ────────────────────────────────────────────────────────────
 
     async def list_jobs(
-        self, organization_id: uuid.UUID, *, source_id: uuid.UUID | None, page: int, page_size: int
+        self,
+        organization_id: uuid.UUID,
+        *,
+        source_id: uuid.UUID | None,
+        page: int,
+        page_size: int,
+        job_type: str | None = None,
     ) -> tuple[list[ImportJob], int]:
         conditions = [ImportJob.organization_id == organization_id]
         if source_id is not None:
             conditions.append(ImportJob.lead_source_id == source_id)
+        if job_type is not None:
+            conditions.append(ImportJob.job_type == job_type)
         total = await self.db.scalar(select(func.count(ImportJob.id)).where(*conditions)) or 0
         jobs = await self.db.scalars(
             select(ImportJob).where(*conditions).order_by(ImportJob.created_at.desc())

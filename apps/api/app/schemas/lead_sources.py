@@ -59,9 +59,11 @@ class ImportJobResponse(BaseModel):
     trigger: str
     status: str
     total_rows: int
+    processed_rows: int
     created_count: int
     skipped_count: int
     failed_count: int
+    file_name: str | None
     started_at: datetime | None
     completed_at: datetime | None
     error_code: str | None
@@ -105,9 +107,11 @@ def serialize_import_job(job: ImportJob) -> ImportJobResponse:
         trigger=job.trigger,
         status=job.status,
         total_rows=job.total_rows,
+        processed_rows=job.processed_rows,
         created_count=job.created_count,
         skipped_count=job.skipped_count,
         failed_count=job.failed_count,
+        file_name=job.file_name,
         started_at=job.started_at,
         completed_at=job.completed_at,
         error_code=job.error_code,

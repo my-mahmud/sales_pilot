@@ -40,6 +40,31 @@ export function useImportRows(jobId: string, outcome: ImportRowOutcome | undefin
   });
 }
 
+/** One import job, polled every 2 s until it completes or fails. */
+export function useImportJob(jobId: string | null) {
+  return useQuery({
+    queryKey: ["imports", "job", jobId],
+    queryFn: ({ signal }) => leadSourceService.getImportJob(jobId as string, signal),
+    enabled: Boolean(jobId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === "completed" || status === "failed" ? false : 2000;
+    },
+  });
+}
+
+export function useRetryImport() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (jobId: string) => leadSourceService.retryImport(jobId),
+    onSuccess: (job) => {
+      queryClient.setQueryData(["imports", "job", job.id], job);
+      toast.success("Import queued again. It continues from the first unfinished row.");
+    },
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+}
+
 export function usePreviewSheet() {
   return useMutation({
     mutationFn: (sheetUrl: string) => leadSourceService.previewSheet(sheetUrl),

@@ -67,6 +67,27 @@ export async function getImportRows(
   return unwrap(data) ?? [];
 }
 
+export async function getImportJob(jobId: string, signal?: AbortSignal): Promise<ImportJobResponse> {
+  const { data } = await apiClient.get<ApiResponse<ImportJobResponse>>(`/imports/${jobId}`, { signal });
+  return unwrap(data);
+}
+
+export async function retryImport(jobId: string): Promise<ImportJobResponse> {
+  const { data } = await apiClient.post<ApiResponse<ImportJobResponse>>(`/imports/${jobId}/retry`);
+  return unwrap(data);
+}
+
+/** Saves the failed and duplicate rows (reason first, then the original columns) as a CSV file. */
+export async function downloadImportProblems(jobId: string): Promise<void> {
+  const response = await apiClient.get(`/imports/${jobId}/errors`, { responseType: "blob" });
+  const url = URL.createObjectURL(response.data as Blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `import-${jobId}-problems.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export const leadSourceService = {
   getLeadSources,
   previewSheet,
@@ -76,4 +97,7 @@ export const leadSourceService = {
   runLeadSource,
   getImportJobs,
   getImportRows,
+  getImportJob,
+  retryImport,
+  downloadImportProblems,
 };

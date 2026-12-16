@@ -17,11 +17,11 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import BaseModel
+from app.models.base import Base, BaseModel
 
 
 class LeadSource(BaseModel):
@@ -90,9 +90,40 @@ class ImportJob(BaseModel):
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     error_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Background CSV imports (ACQ-09): rows [0, processed_rows) are done and
+    # their outcomes committed, so a restarted worker resumes from here.
+    processed_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    heartbeat_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="Set by the worker after each chunk; a stale value means the worker died",
+    )
+    file_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    column_mapping: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     __table_args__ = (
         Index("ix_import_jobs_org_created", "organization_id", "created_at"),
+        Index(
+            "uq_import_jobs_org_idempotency", "organization_id", "idempotency_key",
+            unique=True, postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+    )
+
+
+class ImportFile(Base):
+    """The uploaded CSV of a background import, kept until the import
+    completes so a retry or a resumed worker can read it again. Stored in the
+    database because the worker containers don't share the API's upload volume."""
+
+    __tablename__ = "import_files"
+
+    import_job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("import_jobs.id", ondelete="CASCADE"), primary_key=True
+    )
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 
@@ -122,6 +153,7 @@ class ImportRow(BaseModel):
     raw: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
-        Index("ix_import_rows_job_row", "import_job_id", "row_number"),
+        # Unique: a resumed import can never record the same row twice.
+        Index("ix_import_rows_job_row", "import_job_id", "row_number", unique=True),
         Index("ix_import_rows_job_outcome", "import_job_id", "outcome"),
     )

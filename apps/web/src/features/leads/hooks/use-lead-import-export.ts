@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { normalizeApiError } from "@/lib/api/errors";
 import { leadService } from "../services/lead.service";
+import type { ImportJobResponse } from "@/features/lead-sources/types";
 import type { ImportPreviewResponse, ImportResultResponse, LeadsQuery } from "../types";
 
 export interface UseImportLeadsReturn {
@@ -11,6 +12,9 @@ export interface UseImportLeadsReturn {
   isPreviewing: boolean;
   commitImport: (args: { file: File; mapping: Record<string, string> }) => Promise<ImportResultResponse>;
   isCommitting: boolean;
+  /** Background import: returns the queued job at once. */
+  queueImport: (args: { file: File; mapping: Record<string, string> }) => Promise<ImportJobResponse>;
+  isQueueing: boolean;
 }
 
 /** Two-step, stateless-on-the-server import flow (see backend's LeadImportExportService docstring): preview parses + suggests a mapping without persisting anything; commit re-submits the same file with the confirmed mapping. */
@@ -32,11 +36,19 @@ export function useImportLeads(): UseImportLeadsReturn {
     onError: (error) => toast.error(normalizeApiError(error).message),
   });
 
+  const queueMutation = useMutation({
+    mutationFn: ({ file, mapping }: { file: File; mapping: Record<string, string> }) =>
+      leadService.queueImport(file, mapping),
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+
   return {
     previewImport: (file) => previewMutation.mutateAsync(file),
     isPreviewing: previewMutation.isPending,
     commitImport: (args) => commitMutation.mutateAsync(args),
     isCommitting: commitMutation.isPending,
+    queueImport: (args) => queueMutation.mutateAsync(args),
+    isQueueing: queueMutation.isPending,
   };
 }
 

@@ -98,6 +98,21 @@ class AcquisitionService:
             return None, f"'{clean_text(raw_email)}' is not a valid email address."
         return email, None
 
+    async def count_new_lead_candidates(
+        self, organization_id: uuid.UUID, records: list["IngestRecord"]
+    ) -> int:
+        """How many of `records` would create a lead: valid, not already a
+        lead, counted once per email. Used for the plan-limit check."""
+        emails: set[str] = set()
+        for record in records:
+            if record.errors:
+                continue
+            email, error = self.validate_email_field(record.fields.get("email"))
+            if email and not error:
+                emails.add(email)
+        existing = await self.existing_lead_ids_by_email(organization_id, list(emails))
+        return len(emails - set(existing))
+
     async def ingest(
         self,
         *,
