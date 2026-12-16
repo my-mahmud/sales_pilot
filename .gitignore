@@ -19,3 +19,5 @@ redis_data/
 /prompts/*
 !/prompts/phases/
 aws.txt
+# TypeScript incremental build cache
+*.tsbuildinfo
