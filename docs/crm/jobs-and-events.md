@@ -21,7 +21,8 @@ tables with a **shared column set** (SQLAlchemy mixin `JobMixin`):
 | `queued_at`, `started_at`, `completed_at` | timestamptz | Timing |
 
 Tables using it: `import_jobs` (Phase 1), `verification_jobs` (Phase 2), `enrichment_jobs`
-(Phase 3).
+(Phase 3), `crm_jobs` (Phases 4 and 5: small CRM jobs keyed by `job_type`, e.g.
+`duplicate_scan`, `list_add_segment`; params/result JSON, `idempotency_key` unique per org).
 
 ## Celery tasks
 
@@ -35,6 +36,8 @@ Tables using it: `import_jobs` (Phase 1), `verification_jobs` (Phase 2), `enrich
 | `crm.icp.rescore(contact_ids)` | `crm` | 3 | Deterministic; safe to repeat |
 | `crm.retention.purge()` (beat, daily) | `crm` | 2 | Nulls raw payloads older than 12 months |
 | `crm.outbox.dispatch()` (beat, every 5 s) | `crm` | 1 | Marks events dispatched |
+| `crm.process_job(job_id)` | `crm` | 4, 5 | Atomic claim of the `crm_jobs` row; handlers idempotent (`ON CONFLICT DO NOTHING`); up to 3 attempts |
+| `crm.resume_stale()` (beat, every 60 s) | `crm` | 4 | Re-queues jobs whose heartbeat is older than the stale window |
 
 A separate `crm_providers` queue keeps slow provider calls from starving imports.
 
@@ -59,13 +62,13 @@ occurred_at, dispatched_at, attempts`. Index on `(dispatched_at) WHERE dispatche
 | `email_verification.requested` / `.completed` | VerificationService | Activity, segments cache |
 | `enrichment.requested` / `.completed` | EnrichmentService | Activity, ICP rescore |
 | `icp_score.calculated` | ICP scorer | Activity |
-| `list.membership_changed` | ListService | Activity |
-| `segment.evaluated` | SegmentService | Metrics |
+| `list.membership_changed` | ContactListService | Activity (`list_member_added` / `list_member_removed`, written directly; no outbox hop) |
+| `segment.evaluated` | segments/evaluator.py | Metrics `segment.evaluated{kind}`, `segment.evaluation.duration{kind}` (ms) |
 | `activity.created` | ActivityService | Notifications (later) |
 
 ## Telemetry (uses `app/core/telemetry.py`)
 
-- Counter `crm_jobs_total{job_type,status}`
+- Counter `crm_jobs_total{job_type,status}` (CRM jobs: `crm.jobs.finished{job_type,status,attempts}`, histogram `crm.job.duration`)
 - Histogram `crm_job_duration_seconds{job_type}`
 - Histogram `crm_provider_latency_seconds{provider,operation}`
 - Counter `crm_provider_calls_total{provider,outcome}`

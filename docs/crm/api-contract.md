@@ -16,14 +16,15 @@ Follows existing `/api/v1` conventions:
 | Method | Path | Permission | Notes |
 |---|---|---|---|
 | POST | `/contacts` | contacts.create | 201. `409` with `duplicate_of` if exact email exists (unless `on_duplicate=update`) |
-| GET | `/contacts` | contacts.read | Filters: `search`, `company_id`, `owner_id`, `source`, `lifecycle_status`, `verification_status`, `icp_score_min/max`, `country`, `industry`, `seniority`, `tag`, `list_id`, `created_from/to`, `has_email`, `archived` |
+| GET | `/contacts` | contacts.read | Filters: `search`, `company_id`, `owner_id`, `source[]`, `lifecycle_status[]`, `verification_status[]` (incl. `unverified`), `icp_profile_id`, `icp_score_min/max`, `icp_band[]`, `seniority[]`, `department[]`, `enrichment_status[]`, `job_title` (contains), `has_company`, `created_after/before`, `last_activity_after/before`, `ids[]`, `list_id`, `archived`. Sort adds `last_activity_at` |
 | GET | `/contacts/{id}` | contacts.read | Includes primary company, latest verification, latest ICP score, linked lead ids |
 | PATCH | `/contacts/{id}` | contacts.update | Manual edits set field source to `manual_verified` |
 | DELETE | `/contacts/{id}` | contacts.delete | Archive (sets `archived_at`, `lifecycle_status=archived`); never touches leads |
 | POST | `/contacts/{id}/restore` | contacts.delete | Unarchive |
-| POST | `/contacts/{id}/merge` | contacts.merge | Phase 4. Body `{ merge_ids[], field_choices{} }` |
-| GET | `/contacts/{id}/audit` | contacts.read + admin | Phase 4 |
-| POST | `/contacts/export` | contacts.export | 202, CSV file job |
+| POST | `/contacts/{id}/merge` | contacts.merge | Phase 4. Body `{ merge_ids[1..10], field_choices{field: contact_id}, duplicate_candidate_id? }`. `409` if a contact was already merged |
+| GET | `/contacts/{id}/merges` | contacts.merge | Phase 4. Merges into this contact |
+| GET | `/contacts/{id}/audit` | contacts.update | Phase 4. Who changed what (audit log rows for the contact) |
+| GET | `/contacts/export` | contacts.export | Phase 4. Same filters as the list; returns `text/csv` (max 50,000 rows, formula-escaped). Writes an `export` audit entry. Synchronous at this size; a 202 job is a later change if exports grow |
 
 **Create request (minimum, decision 7):**
 ```json
@@ -101,32 +102,60 @@ All routes: `leads.import`.
 | POST | `/icp-profile/preview` | icp.manage |
 | GET | `/contacts/{id}/icp-score` | icp.read |
 
-## Relationships and activities (Phase 4)
+## Relationships, timeline, duplicates (Phase 4, built)
 
-| Method | Path | Permission |
-|---|---|---|
-| GET | `/contacts/{id}/companies` | contacts.read |
-| POST | `/companies/{id}/contacts` | contacts.update |
-| PATCH | `/contact-company-relationships/{id}` | contacts.update |
-| DELETE | `/contact-company-relationships/{id}` | contacts.update (sets `ended_at`) |
-| GET | `/contacts/{id}/activities` | contacts.read |
-| POST | `/contacts/{id}/activities` | notes.manage |
-| GET | `/companies/{id}/activities` | companies.read |
-| POST | `/companies/{id}/activities` | notes.manage |
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | `/contacts/{id}/companies` | contacts.read | `include_ended` |
+| POST | `/contacts/{id}/companies` | contacts.update | `{ company_id, relationship_type, title, is_primary, started_at }`. `409` if already linked |
+| GET | `/companies/{id}/contacts` | companies.read | `search`, `include_ended`, paging |
+| POST | `/companies/{id}/contacts` | contacts.update | `{ contact_id, ... }` |
+| PATCH | `/contact-company-relationships/{id}` | contacts.update | type, title, `started_at`, `is_primary` (demotes the old primary), `ended_at` |
+| DELETE | `/contact-company-relationships/{id}` | contacts.update | Sets `ended_at`; the next current relationship becomes primary |
+| GET | `/contacts/{id}/activities` | contacts.read | `type[]`, paging (max 100), newest first |
+| POST | `/contacts/{id}/activities` | notes.manage | Note or call (below). 201 |
+| PATCH / DELETE | `/contacts/{id}/notes/{note_id}` | notes.manage | |
+| GET | `/companies/{id}/activities` | companies.read | `type[]`, `include_contacts` (events of current contacts) |
+| POST | `/companies/{id}/activities` | notes.manage | |
+| GET | `/duplicates` | duplicates.read | `status` (`open`, `dismissed`, `merged`), `contact_id`, paging |
+| POST | `/duplicates/scan` | duplicates.resolve | 202 + CRM job (`duplicate_scan`) |
+| GET | `/duplicates/{id}` | duplicates.read | Pair with both contacts side by side |
+| POST | `/duplicates/{id}/dismiss` | duplicates.resolve | Not the same person; never re-queued |
+| GET | `/contact-merges` | contacts.merge | Merge history |
+| POST | `/contact-merges/{id}/revert` | contacts.merge | Undo. `409` if the merged email is taken again |
+| GET | `/crm-jobs/{id}` | contacts.read | `{ status, total, processed, result, error_message }` |
 
-## Lists and segments (Phase 5)
+**Timeline item:** `{ id, activity_type, summary, actor_id, actor_name, source (user/system), lead_id,
+company_id, contact_id, entity_type, entity_id, body, metadata, occurred_at }`. `entity_type`/`entity_id`
+is the related record (email, meeting, note, campaign, contact_list, ...).
 
-| Method | Path | Permission |
-|---|---|---|
-| POST / GET | `/lists` | lists.create / lists.read |
-| GET / PATCH / DELETE | `/lists/{id}` | lists.read / update / delete |
-| POST | `/lists/{id}/contacts` | lists.update (body: ids, or `segment_id`) |
-| DELETE | `/lists/{id}/contacts/{contact_id}` | lists.update |
-| POST / GET | `/segments` | segments.create / read |
-| GET / PATCH / DELETE | `/segments/{id}` | segments.read / update / delete |
-| POST | `/segments/preview` | segments.read (unsaved rules) |
-| POST | `/segments/{id}/preview` | segments.read |
-| GET | `/segments/{id}/explain/{contact_id}` | segments.read |
+**Log activity:** `{ "type": "note" | "call", "content": "...", "occurred_at"?, "is_pinned"?,
+"call"?: { "direction": "outbound|inbound", "outcome": "connected|no_answer|voicemail|busy|wrong_number",
+"duration_minutes" }, "idempotency_key"? }`. The same key from the same user returns the first activity.
+
+## Lists and segments (Phase 5, built)
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | `/lists` | lists.read | `search`, `include_archived`, paging. Each row has `member_count` |
+| POST | `/lists` | lists.create | `{ name, description? }`. `409` on a duplicate name (case-insensitive) |
+| GET | `/lists/{id}` | lists.read | |
+| PATCH | `/lists/{id}` | lists.update | `{ name?, description?, archived? }` |
+| DELETE | `/lists/{id}` | lists.delete | Soft delete; contacts untouched. 204 |
+| POST | `/lists/{id}/contacts` | lists.update | `{ contact_ids[≤5000] }` → 200 `{ added, already_members, skipped }`; or `{ segment_id, idempotency_key? }` → 202 + CRM job `list_add_segment`. `400` if the list is archived |
+| DELETE | `/lists/{id}/contacts/{contact_id}` | lists.update | 204; `404` if not a member |
+| GET | `/contacts?list_id=` | contacts.read | List members, with every contact filter |
+| GET | `/contacts/{id}/lists` | lists.read | Memberships with `source` and who added |
+| GET | `/contacts/{id}/segments` | segments.read | Saved segments the contact matches now |
+| GET | `/segments/fields` | segments.read | The allow-list: fields, types, operators, choices |
+| GET | `/segments` | segments.read | `search`, `include_archived`, paging. Rows carry `summary`, `last_count` |
+| POST | `/segments` | segments.create | `{ name, description?, rules }`. `422` on bad rules, `409` on duplicate name |
+| GET / PATCH / DELETE | `/segments/{id}` | segments.read / update / delete | A rules change bumps `version` and refreshes `last_count` |
+| POST | `/segments/preview` | segments.read | `{ rules, page, page_size≤100 }` → `{ count, capped, cap, summary, contacts[], duration_ms }` |
+| POST | `/segments/{id}/preview` | segments.read | Same, for saved rules; updates `last_count` |
+| GET | `/segments/{id}/explain/{contact_id}` | segments.read | Tree of conditions with `matched` and the contact's `actual` value |
+
+Full rules, operators and the campaign-facing contract: [audience-contract.md](audience-contract.md).
 
 **Segment rules shape:**
 ```json
@@ -134,12 +163,12 @@ All routes: `leads.import`.
   "op": "and",
   "conditions": [
     { "field": "company.industry", "operator": "eq", "value": "SaaS" },
-    { "field": "company.employee_range", "operator": "in", "value": ["50-200", "201-500"] },
-    { "field": "email_verification_status", "operator": "eq", "value": "valid" },
-    { "field": "icp_score", "operator": "gte", "value": 70 },
+    { "field": "company.size_range", "operator": "in", "value": ["51-200", "201-1000"] },
+    { "field": "contact.verification_status", "operator": "eq", "value": "valid" },
+    { "field": "contact.icp_score", "operator": "gte", "value": 70 },
     { "op": "or", "conditions": [
-      { "field": "country", "operator": "eq", "value": "GB" },
-      { "field": "country", "operator": "eq", "value": "IE" } ] }
+      { "field": "contact.country", "operator": "eq", "value": "GB" },
+      { "field": "contact.country", "operator": "eq", "value": "IE" } ] }
   ]
 }
 ```
