@@ -1,13 +1,12 @@
 name: Deploy to AWS
 
-# Runs when a PR is merged into main. See docs/aws-ec2-deployment.md.
+# Manual only: automatic deploy on push to main is turned off.
+# Start it from the Actions tab (Run workflow). See docs/aws-ec2-deployment.md.
 #
 # No AWS keys or SSH keys are stored in GitHub: the job exchanges its GitHub
 # OIDC token for short-lived credentials on a role that trusts only
 # refs/heads/main, then starts the deploy on the server through AWS SSM.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       image_tag:

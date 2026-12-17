@@ -10,7 +10,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { Archive, ArchiveRestore, Eye, Pencil, Sparkles, Star, Trash2 } from "@/icons";
+import { Archive, ArchiveRestore, Eye, MailCheck, Pencil, Sparkles, Star, Target, Trash2 } from "@/icons";
+import { IcpBadge } from "@/features/icp/components/icp-badge";
+import { VerificationBadge } from "@/features/verification/components/verification-badge";
 import { cn } from "@/lib/utils";
 import { getInitials } from "@/lib/utils";
 import { LEAD_STATUS_LABELS, type LeadResponse, type LeadStatus } from "../types";
@@ -40,6 +42,10 @@ export interface LeadsTableActions {
   onEdit: (lead: LeadResponse) => void;
   onDelete: (lead: LeadResponse) => void;
   onResearch: (lead: LeadResponse) => void;
+  /** Absent when the user may not run verification. */
+  onVerifyEmail?: (lead: LeadResponse) => void;
+  /** Absent when the user may not run enrichment. */
+  onEnrich?: (lead: LeadResponse) => void;
 }
 
 export function buildLeadsTableColumns(actions: LeadsTableActions): ColumnDef<LeadResponse>[] {
@@ -108,6 +114,28 @@ export function buildLeadsTableColumns(actions: LeadsTableActions): ColumnDef<Le
           </Link>
         );
       },
+    },
+    {
+      id: "email_verification",
+      header: "Email check",
+      cell: ({ row }) => {
+        const lead = row.original;
+        if (!lead.email) return <span className="text-caption text-muted-foreground">No email</span>;
+        return (
+          <VerificationBadge
+            status={lead.email_verification_status}
+            verifiedAt={lead.email_verified_at}
+            verifiedBy={lead.email_verified_by}
+          />
+        );
+      },
+      enableSorting: false,
+    },
+    {
+      id: "icp_score",
+      accessorFn: (lead) => lead.icp_score ?? -1,
+      header: ({ column }) => <DataTableColumnHeader column={column} title="ICP" />,
+      cell: ({ row }) => <IcpBadge score={row.original.icp_score} band={row.original.icp_band} />,
     },
     {
       id: "company",
@@ -204,6 +232,18 @@ export function buildLeadsTableColumns(actions: LeadsTableActions): ColumnDef<Le
               <Sparkles className="size-4" />
               Research
             </DropdownMenuItem>
+            {actions.onEnrich && (
+              <DropdownMenuItem onSelect={() => actions.onEnrich?.(lead)}>
+                <Target className="size-4" />
+                Enrich & score
+              </DropdownMenuItem>
+            )}
+            {actions.onVerifyEmail && lead.email && (
+              <DropdownMenuItem onSelect={() => actions.onVerifyEmail?.(lead)}>
+                <MailCheck className="size-4" />
+                Verify email
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => actions.onToggleArchived(lead)}>
               {lead.is_archived ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}

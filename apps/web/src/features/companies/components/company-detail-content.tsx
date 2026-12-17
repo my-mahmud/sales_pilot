@@ -29,12 +29,12 @@ import {
 } from "@/icons";
 import { getInitials } from "@/lib/utils";
 import { getMediaUrl } from "@/lib/api/client";
+import { ActivityTimeline } from "@/features/crm/components/activity-timeline";
+import { CompanyContactsPanel } from "@/features/crm/components/relationship-panels";
 import { useCompany } from "../hooks/use-company";
 import { useDeleteCompany, useToggleCompanyArchived } from "../hooks/use-company-mutations";
 import { COMPANY_STATUS_LABELS, type CompanyStatus } from "../types";
-import { CompanyActivityTimeline } from "./company-activity-timeline";
 import { CompanyAttachmentsPanel } from "./company-attachments-panel";
-import { CompanyEmployeesTable } from "./company-employees-table";
 import { CompanyFormDrawer } from "./company-form-drawer";
 import { CompanyLogoUpload } from "./company-logo-upload";
 import { CompanyNotesPanel } from "./company-notes-panel";
@@ -130,7 +130,7 @@ export function CompanyDetailContent({ companyId }: CompanyDetailContentProps): 
       <Tabs defaultValue="profile">
         <TabsList>
           <TabsTrigger value="profile">Profile</TabsTrigger>
-          <TabsTrigger value="employees">Employees ({company.contact_count})</TabsTrigger>
+          <TabsTrigger value="employees">People ({company.contact_count})</TabsTrigger>
           <TabsTrigger value="research">Research</TabsTrigger>
           <TabsTrigger value="timeline">Timeline</TabsTrigger>
           <TabsTrigger value="notes">Notes ({company.notes_count})</TabsTrigger>
@@ -244,7 +244,7 @@ export function CompanyDetailContent({ companyId }: CompanyDetailContentProps): 
         <TabsContent value="employees">
           <Card>
             <CardContent className="pt-6">
-              <CompanyEmployeesTable companyId={company.id} />
+              <CompanyContactsPanel companyId={company.id} />
             </CardContent>
           </Card>
         </TabsContent>
@@ -256,7 +256,7 @@ export function CompanyDetailContent({ companyId }: CompanyDetailContentProps): 
         <TabsContent value="timeline">
           <Card>
             <CardContent className="pt-6">
-              <CompanyActivityTimeline companyId={company.id} />
+              <ActivityTimeline scope={{ kind: "company", id: company.id }} allowIncludeContacts />
             </CardContent>
           </Card>
         </TabsContent>

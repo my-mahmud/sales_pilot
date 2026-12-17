@@ -160,6 +160,10 @@ class CompanyResearchService:
             )
         else:
             lines.append(f"Website content (homepage/about page):\n{source_text}")
+        # Enrichment (CRM Phase 3) maps these extra keys to company fields.
+        from app.services.enrichment.mapper import RESEARCH_FIELD_INSTRUCTIONS
+
+        lines.append(RESEARCH_FIELD_INSTRUCTIONS)
         return "\n".join(lines)
 
     # ─── Finalize ───────────────────────────────────────────────────────────────

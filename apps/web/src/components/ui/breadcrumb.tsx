@@ -1,6 +1,6 @@
 import { Slot } from "@radix-ui/react-slot";
 import Link from "next/link";
-import { forwardRef, type ComponentPropsWithoutRef, type HTMLAttributes, type ReactNode } from "react";
+import { Fragment, forwardRef, type ComponentPropsWithoutRef, type HTMLAttributes, type ReactNode } from "react";
 import { ChevronRight, MoreHorizontal } from "@/icons";
 import { cn } from "@/lib/utils";
 
@@ -90,15 +90,19 @@ export function BreadcrumbTrail({ items, className }: { items: BreadcrumbTrailIt
       <BreadcrumbList>
         {items.map((item, index) => {
           const isLast = index === items.length - 1;
+          // Item and separator are siblings: a separator is an <li> of its own,
+          // so nesting it inside the item's <li> is invalid HTML (hydration error).
           return (
-            <BreadcrumbItem key={index}>
-              {isLast || !item.href ? (
-                <BreadcrumbPage>{item.label}</BreadcrumbPage>
-              ) : (
-                <BreadcrumbLink href={item.href}>{item.label}</BreadcrumbLink>
-              )}
+            <Fragment key={index}>
+              <BreadcrumbItem>
+                {isLast || !item.href ? (
+                  <BreadcrumbPage>{item.label}</BreadcrumbPage>
+                ) : (
+                  <BreadcrumbLink href={item.href}>{item.label}</BreadcrumbLink>
+                )}
+              </BreadcrumbItem>
               {!isLast && <BreadcrumbSeparator />}
-            </BreadcrumbItem>
+            </Fragment>
           );
         })}
       </BreadcrumbList>

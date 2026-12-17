@@ -27,6 +27,9 @@ import {
 } from "@/icons";
 import { LeadCampaignsPanel } from "@/features/campaigns/components/lead-campaigns-panel";
 import { LeadMeetingsPanel } from "@/features/meetings/components/lead-meetings-panel";
+import { EnrichmentCard } from "@/features/icp/components/enrichment-card";
+import { IcpFitCard } from "@/features/icp/components/icp-fit-card";
+import { EmailVerificationCard } from "@/features/verification/components/email-verification-card";
 import { getInitials } from "@/lib/utils";
 import { useDeleteLead, useToggleLeadFlag } from "../hooks/use-lead-mutations";
 import { useLead } from "../hooks/use-lead";
@@ -222,6 +225,12 @@ export function LeadDetailContent({ leadId }: LeadDetailContentProps): React.Rea
               />
             </CardContent>
           </Card>
+
+          <IcpFitCard target="lead" id={lead.id} />
+
+          <EmailVerificationCard target="lead" id={lead.id} email={lead.email} />
+
+          <EnrichmentCard target="lead" id={lead.id} />
 
           <Card>
             <CardHeader>

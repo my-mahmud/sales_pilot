@@ -10,13 +10,18 @@ import {
   Briefcase,
   Building2,
   CalendarDays,
+  ContactRound,
   CreditCard,
   FileText,
+  Filter,
+  GitMerge,
   History,
   Inbox,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Mail,
+  MailCheck,
   Menu,
   MessagesSquare,
   Moon,
@@ -24,7 +29,9 @@ import {
   Settings,
   Settings2,
   Shield,
+  Sparkles,
   Sun,
+  Target,
   User as UserIcon,
   Users,
   type IconComponent,
@@ -74,7 +81,18 @@ type NavEntry =
 const navigation: NavEntry[] = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/leads", label: "Leads", icon: Users },
-  { href: "/companies", label: "Companies", icon: Briefcase },
+  {
+    label: "CRM",
+    icon: ContactRound,
+    items: [
+      { href: "/contacts", label: "Contacts", icon: ContactRound },
+      { href: "/companies", label: "Companies", icon: Briefcase },
+      { href: "/lists", label: "Lists", icon: ListChecks },
+      { href: "/segments", label: "Segments", icon: Filter },
+      { href: "/duplicates", label: "Duplicates", icon: GitMerge },
+      { href: "/enrichment/conflicts", label: "Enrichment review", icon: Sparkles },
+    ],
+  },
   { href: "/email-templates", label: "Email Templates", icon: Mail },
   { href: "/outreach/outbox", label: "Outbox", icon: Inbox },
   { href: "/inbox", label: "Inbox", icon: MessagesSquare },
@@ -99,6 +117,8 @@ const navigation: NavEntry[] = [
       { href: "/settings/security", label: "Security", icon: Shield },
       { href: "/settings/organization", label: "Organization", icon: Building2 },
       { href: "/settings/calendar", label: "Calendar", icon: CalendarDays },
+      { href: "/settings/verification", label: "Email verification", icon: MailCheck },
+      { href: "/settings/icp", label: "ICP & scoring", icon: Target },
       { href: "/settings/billing", label: "Billing", icon: CreditCard },
     ],
   },
@@ -113,7 +133,13 @@ function NavLinks({ pathname, onNavigate }: { pathname: string; onNavigate?: () 
     <SidebarNav>
       {navigation.map((entry) => {
         if ("items" in entry) {
-          const items = entry.items.map((item) => ({ ...item, isActive: pathname === item.href }));
+          // CRM pages have detail routes (/contacts/[id], /lists/[id], ...), so
+          // their entries match by prefix; other groups map 1:1 to an href.
+          const prefix = entry.label === "CRM";
+          const items = entry.items.map((item) => ({
+            ...item,
+            isActive: prefix ? pathname === item.href || pathname.startsWith(`${item.href}/`) : pathname === item.href,
+          }));
           return (
             <SidebarNavCollapsible
               key={entry.label}
@@ -131,13 +157,12 @@ function NavLinks({ pathname, onNavigate }: { pathname: string; onNavigate?: () 
             href={entry.href}
             label={entry.label}
             icon={entry.icon}
-            // "Leads", "Companies", and "Campaigns" have sub-routes
-            // (/leads/[id], /leads/import, /companies/[id], /campaigns/[id],
-            // ...) without their own nav entries, so they need prefix
-            // matching to stay highlighted there; every other item maps 1:1
-            // to a literal href.
+            // "Leads" and "Campaigns" have sub-routes (/leads/[id],
+            // /leads/import, /campaigns/[id], ...) without their own nav
+            // entries, so they need prefix matching to stay highlighted there;
+            // every other item maps 1:1 to a literal href.
             isActive={
-              entry.href === "/leads" || entry.href === "/companies" || entry.href === "/campaigns"
+              entry.href === "/leads" || entry.href === "/campaigns"
                 ? pathname.startsWith(entry.href)
                 : pathname === entry.href
             }

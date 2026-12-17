@@ -21,7 +21,7 @@ from collections.abc import AsyncGenerator
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 os.environ.setdefault(
@@ -29,6 +29,63 @@ os.environ.setdefault(
     "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/ai_sales_agent_test",
 )
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6379/15")
+
+# Settings also read apps/api/.env, which on a developer machine holds real
+# SMTP credentials and paid API keys. Tests must never send mail or call a
+# paid provider: every registration would email a verification link through
+# the real mailbox (and exhaust its daily sending limit). Environment
+# variables win over .env, so blank them here; tests that need a provider
+# configured set it themselves (monkeypatch / fakes).
+for _name in (
+    "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD",
+    "OUTREACH_SMTP_HOST", "OUTREACH_SMTP_USERNAME", "OUTREACH_SMTP_PASSWORD",
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY",
+    "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
+    "ZEROBOUNCE_API_KEY", "NEVERBOUNCE_API_KEY", "HUNTER_API_KEY",
+    "GOOGLE_CALENDAR_CLIENT_SECRET",
+):
+    os.environ[_name] = ""
+
+# Parallel runs (`pytest -n 4`, pytest-xdist): every test truncates all tables
+# and flushes Redis, so each worker process gets its own database
+# (`<name>_gw0`, `<name>_gw1`, ...) and its own Redis logical DB (15, 14, ...
+# counting down). Must run before `app` is imported, because settings read
+# these variables once. The marker keeps it to once per process: some tests
+# import `app.tests.conftest` directly, which loads this module a second time.
+_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER")  # "gw0", "gw1", ... or unset
+_MAX_XDIST_WORKERS = 8
+if _XDIST_WORKER and os.environ.get("SALESPILOT_TEST_WORKER") != _XDIST_WORKER:
+    _index = int(_XDIST_WORKER.removeprefix("gw"))
+    if _index >= _MAX_XDIST_WORKERS:
+        raise RuntimeError(f"At most {_MAX_XDIST_WORKERS} xdist workers: each needs its own Redis DB (use -n {_MAX_XDIST_WORKERS}).")
+    _db_url, _, _query = os.environ["DATABASE_URL"].partition("?")
+    _base, _, _db_name = _db_url.rpartition("/")
+    os.environ["DATABASE_URL"] = f"{_base}/{_db_name}_{_XDIST_WORKER}" + (f"?{_query}" if _query else "")
+    _redis_base, _, _redis_db = os.environ["REDIS_URL"].rpartition("/")
+    _start = int(_redis_db) if _redis_db.isdigit() else 15
+    os.environ["REDIS_URL"] = f"{_redis_base}/{_start - _index}"
+    os.environ["SALESPILOT_TEST_WORKER"] = _XDIST_WORKER
+
+
+def _ensure_database_exists(database_url: str) -> None:
+    """Create the test database if it's missing (one per xdist worker).
+
+    Synchronous and at import time: importing the app (celery_app sets up the
+    LangGraph checkpoint tables) already connects to this database during
+    collection, before any fixture runs."""
+    import psycopg
+
+    url = make_url(database_url)
+    with psycopg.connect(
+        host=url.host, port=url.port or 5432, user=url.username, password=url.password,
+        dbname="postgres", autocommit=True,
+    ) as conn:
+        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (url.database,)).fetchone()
+        if not exists:
+            conn.execute(f'CREATE DATABASE "{url.database}"')
+
+
+_ensure_database_exists(os.environ["DATABASE_URL"])
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-at-least-32-characters-long")
 os.environ.setdefault("CORS_ORIGINS", '["http://localhost:3000"]')
 

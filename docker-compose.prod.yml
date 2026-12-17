@@ -72,7 +72,7 @@ services:
       - -E            # task events, read by celery-exporter
       - --loglevel=info
       - -Q
-      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,crm,celery
       - --concurrency=2
     # Let a running AI job (120s timeout) finish before a deploy stops it.
     stop_grace_period: 130s

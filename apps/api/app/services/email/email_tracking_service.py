@@ -309,6 +309,7 @@ class EmailTrackingService:
                 organization_id=fresh_email.organization_id, lead_id=lead.id, actor_id=None,
                 activity_type=activity_type,
                 summary=f"{lead.full_name} {'opened' if event_type == EmailEventTypeEnum.OPENED else 'clicked'} an email",
+                entity_type="email", entity_id=fresh_email.id,
             )
 
         if fresh_email.email_template_id and event_type == EmailEventTypeEnum.OPENED:

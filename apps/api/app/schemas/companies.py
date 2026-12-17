@@ -207,7 +207,7 @@ class CompanyEmployeeResponse(BaseModel):
     full_name: str
     job_title: str | None
     department: str | None
-    email: str
+    email: str | None
     phone: str | None
     status: str
     is_decision_maker: bool | None

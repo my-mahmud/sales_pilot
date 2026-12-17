@@ -82,8 +82,21 @@ export interface LeadResponse {
   last_name: string | null;
   full_name: string;
   email: string | null;
+  /** Latest email verification verdict (null = never verified). */
+  email_verification_status: string | null;
+  email_verified_at: string | null;
+  email_verified_by: string | null;
   phone: string | null;
   job_title: string | null;
+  /** Set from the job title by rules, or by a person. */
+  seniority: string | null;
+  department: string | null;
+  /** Score against the default ICP profile (or the best one scored). */
+  icp_score: number | null;
+  icp_band: string | null;
+  icp_profile_id: string | null;
+  enrichment_status: string | null;
+  enriched_at: string | null;
   company_name: string | null;
   website: string | null;
   industry: string | null;
@@ -120,6 +133,8 @@ export interface LeadCreateRequest {
   email?: string;
   phone?: string;
   job_title?: string;
+  seniority?: string | null;
+  department?: string | null;
   company_name?: string;
   website?: string;
   industry?: string;
@@ -165,7 +180,20 @@ export interface LeadsQuery {
   created_to?: string;
   updated_from?: string;
   updated_to?: string;
-  sort_by?: "name" | "company" | "lead_score" | "status" | "created_at" | "updated_at" | "priority";
+  /** valid, invalid, risky, catch_all, unknown, error, unverified */
+  verification_status?: string[];
+  /** ICP filters apply to this profile; omitted = the record's primary score. */
+  icp_profile_id?: string;
+  icp_score_min?: number;
+  icp_score_max?: number;
+  /** A, B, C, D, none */
+  icp_band?: string[];
+  /** Seniority levels, or "unknown" */
+  seniority?: string[];
+  department?: string[];
+  /** completed, partial, failed, not_enriched */
+  enrichment_status?: string[];
+  sort_by?: "name" | "company" | "lead_score" | "status" | "created_at" | "updated_at" | "priority" | "icp_score";
   sort_desc?: boolean;
   page?: number;
   page_size?: number;

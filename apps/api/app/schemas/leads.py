@@ -65,6 +65,8 @@ class LeadCreateRequest(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     job_title: str | None = Field(default=None, max_length=255)
+    seniority: Literal["owner", "c_level", "vp", "head", "director", "manager", "senior", "entry", "intern"] | None = None
+    department: str | None = Field(default=None, max_length=100)
     company_name: str | None = Field(default=None, max_length=255)
     website: str | None = Field(default=None, max_length=512)
     industry: str | None = Field(default=None, max_length=100)
@@ -105,6 +107,8 @@ class LeadUpdateRequest(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     job_title: str | None = Field(default=None, max_length=255)
+    seniority: Literal["owner", "c_level", "vp", "head", "director", "manager", "senior", "entry", "intern"] | None = None
+    department: str | None = Field(default=None, max_length=100)
     company_name: str | None = Field(default=None, max_length=255)
     website: str | None = Field(default=None, max_length=512)
     industry: str | None = Field(default=None, max_length=100)
@@ -199,8 +203,18 @@ class LeadResponse(BaseModel):
     last_name: str | None
     full_name: str
     email: str | None
+    email_verification_status: str | None = None
+    email_verified_at: datetime | None = None
+    email_verified_by: str | None = None
     phone: str | None
     job_title: str | None
+    seniority: str | None = None
+    department: str | None = None
+    icp_score: float | None = None
+    icp_band: str | None = None
+    icp_profile_id: str | None = None
+    enrichment_status: str | None = None
+    enriched_at: datetime | None = None
     company_name: str | None
     website: str | None
     industry: str | None

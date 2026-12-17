@@ -45,9 +45,17 @@ Queues:
   `rollup_usage`/`dunning_check` run hourly/daily — isolated so a webhook
   processing retry never competes with AI/email queues, and so a burst of
   Stripe redeliveries can't delay unrelated background work.
+- `verification` — Contact/lead email verification (app/workers/
+  verification_tasks.py). Reacher SMTP checks and paid provider calls take
+  seconds each and bulk jobs run for a long time, so they get their own queue.
+- `enrichment` — Enrichment + ICP scoring (app/workers/enrichment_tasks.py):
+  jobs wait on company research and call Jev / the LLM per record, and
+  debounced rescores follow data edits.
+- `crm` — CRM jobs (app/workers/crm_tasks.py): duplicate scans and adding a
+  segment's contacts to a list. Set-based SQL, but over a whole org.
 
 Run a worker locally with:
-  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,crm,celery
 Run beat (for scheduled sends + hourly metrics) alongside it with:
   celery -A app.workers.celery_app beat --loglevel=info
 """
@@ -122,6 +130,10 @@ celery_app.conf.update(
         "campaigns.*": {"queue": "campaigns"},
         "analytics.*": {"queue": "analytics"},
         "billing.*": {"queue": "billing"},
+        "verification.*": {"queue": "verification"},
+        "enrichment.*": {"queue": "enrichment"},
+        "icp.*": {"queue": "enrichment"},
+        "crm.*": {"queue": "crm"},
     },
     task_time_limit=get_settings().ai_job_timeout_seconds * 2,
     task_soft_time_limit=get_settings().ai_job_timeout_seconds,
@@ -173,6 +185,32 @@ celery_app.conf.update(
             "task": "billing.process_pending_events",
             "schedule": 90.0,
         },
+        # CRM Phase 1: scheduled Google Sheet lead sources. Each source has
+        # its own daily time; this only claims the ones that are due.
+        "dispatch-due-lead-sources": {
+            "task": "lead_sources.dispatch_due",
+            "schedule": 60.0,
+        },
+        "resume-stale-imports": {
+            "task": "imports.resume_stale",
+            "schedule": 60.0,
+        },
+        "resume-stale-verifications": {
+            "task": "verification.resume_stale",
+            "schedule": 60.0,
+        },
+        "resume-stale-enrichment": {
+            "task": "enrichment.resume_stale",
+            "schedule": 60.0,
+        },
+        "resume-stale-crm-jobs": {
+            "task": "crm.resume_stale",
+            "schedule": 60.0,
+        },
+        "icp-score-new-records": {
+            "task": "icp.score_new_records",
+            "schedule": 60.0,
+        },
         "billing-dunning-check": {
             "task": "billing.dunning_check",
             "schedule": crontab(hour=3, minute=0),
@@ -184,13 +222,20 @@ celery_app.autodiscover_tasks(["app.workers"])
 
 # Import task modules explicitly so a worker started with this app instance
 # always has them registered even if autodiscovery misses a packaging edge.
-from app.workers import ai_tasks  # noqa: E402,F401
-from app.workers import analytics_tasks  # noqa: E402,F401
-from app.workers import billing_tasks  # noqa: E402,F401
-from app.workers import campaign_scheduler_tasks  # noqa: E402,F401
-from app.workers import email_tasks  # noqa: E402,F401
-from app.workers import email_metrics_tasks  # noqa: E402,F401
-from app.workers import email_sending_tasks  # noqa: E402,F401
-from app.workers import inbox_tasks  # noqa: E402,F401
-from app.workers import meeting_tasks  # noqa: E402,F401
-from app.workers import research_tasks  # noqa: E402,F401
+from app.workers import (  # noqa: E402
+    ai_tasks,  # noqa: F401
+    analytics_tasks,  # noqa: F401
+    billing_tasks,  # noqa: F401
+    campaign_scheduler_tasks,  # noqa: F401
+    crm_tasks,  # noqa: F401
+    email_metrics_tasks,  # noqa: F401
+    email_sending_tasks,  # noqa: F401
+    email_tasks,  # noqa: F401
+    enrichment_tasks,  # noqa: F401
+    import_tasks,  # noqa: F401
+    inbox_tasks,  # noqa: F401
+    lead_source_tasks,  # noqa: F401
+    meeting_tasks,  # noqa: F401
+    research_tasks,  # noqa: F401
+    verification_tasks,  # noqa: F401
+)

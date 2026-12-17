@@ -323,6 +323,14 @@ class Message(BaseModel):
     conversation: Mapped["Conversation"] = relationship("Conversation", back_populates="messages")
 
     __table_args__ = (
+        # Inbound webhook idempotency (migration a8e1f4c9d2b6). Partial, since
+        # some providers send no message id and several NULLs are allowed.
+        Index(
+            "uq_message_external_id",
+            "external_message_id",
+            unique=True,
+            postgresql_where=text("external_message_id IS NOT NULL"),
+        ),
         Index("ix_messages_conversation", "conversation_id"),
         Index("ix_messages_classification", "reply_classification"),
         Index("ix_messages_received_at", "received_at"),

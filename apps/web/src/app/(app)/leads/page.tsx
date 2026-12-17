@@ -6,7 +6,7 @@ import { PermissionGuard } from "@/components/guards";
 import { PageLayout } from "@/components/layout/page-layout";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
-import { Plus, Upload } from "@/icons";
+import { FileSpreadsheet, Plus, Upload } from "@/icons";
 import { LeadFormDrawer } from "@/features/leads/components/lead-form-drawer";
 import { LeadsTable } from "@/features/leads/components/leads-table";
 import type { LeadResponse } from "@/features/leads/types";
@@ -22,6 +22,12 @@ function LeadsPageContent(): React.ReactElement {
         description="Manage prospects, track pipeline status, and grow your book of business."
         actions={
           <>
+            <Button variant="outline" asChild>
+              <Link href="/leads/sources">
+                <FileSpreadsheet className="size-4" />
+                Sheet sources
+              </Link>
+            </Button>
             <Button variant="outline" asChild>
               <Link href="/leads/import">
                 <Upload className="size-4" />

@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.utils import json_safe as _json_safe
-from app.exceptions.errors import NotFoundError, ValidationError
+from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
 from app.models.crm.models import Lead
 from app.models.enums import ActivityTypeEnum, AuditActionEnum
 from app.models.identity.models import User
@@ -22,6 +22,11 @@ from app.repositories.lead_repository import LeadRepository
 from app.repositories.tag_repository import TagRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.leads import BulkLeadActionRequest, LeadCreateRequest, LeadUpdateRequest
+from app.services.crm.acquisition_service import AcquisitionService
+from app.services.crm.company_matching import CompanyMatcher
+from app.services.crm.normalization import normalize_email
+from app.services.enrichment.provenance import record_manual_edit
+from app.services.icp.triggers import apply_title_rules, records_changed
 
 
 class LeadService:
@@ -54,7 +59,43 @@ class LeadService:
         if payload.address is not None:
             fields["address"] = {k: v for k, v in payload.address.model_dump().items() if v is not None}
 
-        lead = await self.leads.create(organization_id=organization_id, created_by=actor.id, **fields)
+        # Single entry shares the ingestion rules (services/crm/acquisition_service.py):
+        # an email that already belongs to a lead is rejected, and a lead with an
+        # email is linked to its CRM contact (found or created).
+        acquisition = AcquisitionService(self.db)
+        email = normalize_email(payload.email)
+        contact_id = None
+        if email:
+            await acquisition.lock_organization(organization_id)
+            existing = await acquisition.existing_lead_ids_by_email(organization_id, [email])
+            if email in existing:
+                raise ConflictError(
+                    "A lead with this email already exists.",
+                    errors={"email": ["A lead with this email already exists."]},
+                    meta={"existing_lead_id": str(existing[email])},
+                )
+            fields["email"] = email
+            if fields.get("company_id") is None:
+                company_id = await CompanyMatcher(self.db, organization_id, actor.id).resolve(fields, email)
+                if company_id is not None:
+                    fields["company_id"] = company_id
+            contact_id = await acquisition.find_or_create_contact(
+                organization_id=organization_id, email=email, fields=fields,
+                source=fields.get("source") or "manual", actor_id=actor.id,
+            )
+
+        lead = await self.leads.create(
+            organization_id=organization_id, created_by=actor.id, contact_id=contact_id, **fields
+        )
+        # Seniority/department a person picked on create win over the title rules.
+        picked = {f for f in ("seniority", "department") if getattr(lead, f, None)}
+        apply_title_rules(lead, {"job_title"} | picked)
+        if picked:
+            await self.db.flush()
+            await record_manual_edit(
+                self.db, organization_id=lead.organization_id, record_type="lead", record_id=lead.id,
+                values={f: getattr(lead, f) for f in picked}, actor_id=actor.id,
+            )
 
         if payload.tags:
             tag_rows = await self.tags.get_or_create_many(organization_id, payload.tags)
@@ -71,6 +112,7 @@ class LeadService:
         )
         await self.db.commit()
         await self.db.refresh(lead)
+        await records_changed(self.db, organization_id, "lead", [lead.id], {"company_id"})
         return await self.leads.get_by_id(lead.id, organization_id)  # type: ignore[return-value]
 
     async def update(self, lead: Lead, *, payload: LeadUpdateRequest, actor: User) -> Lead:
@@ -83,6 +125,12 @@ class LeadService:
 
         before = {field: getattr(lead, field) for field in changes}
         lead = await self.leads.update(lead, changes, updated_by=actor.id)
+        changed_fields = {f for f in changes if before.get(f) != changes[f]}
+        apply_title_rules(lead, changed_fields)
+        await record_manual_edit(
+            self.db, organization_id=lead.organization_id, record_type="lead", record_id=lead.id,
+            values={f: changes[f] for f in changed_fields}, actor_id=actor.id,
+        )
 
         await self._log_field_changes(lead, before, changes, actor)
 
@@ -101,6 +149,7 @@ class LeadService:
             changes={"before": _json_safe(before), "after": _json_safe(changes)},
         )
         await self.db.commit()
+        await records_changed(self.db, lead.organization_id, "lead", [lead.id], changed_fields)
         return await self.leads.get_by_id(lead.id, lead.organization_id)  # type: ignore[return-value]
 
     async def _log_field_changes(

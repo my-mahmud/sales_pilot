@@ -1,18 +1,22 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { FileUpload } from "@/components/ui/file-upload";
+import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StepIndicator } from "@/components/ui/step-indicator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, XCircle } from "@/icons";
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, RotateCcw, XCircle } from "@/icons";
+import { useImportJob, useImportRows, useRetryImport } from "@/features/lead-sources/hooks/use-lead-sources";
+import { leadSourceService } from "@/features/lead-sources/services/lead-source.service";
 import { useImportLeads } from "../hooks/use-lead-import-export";
-import type { ImportPreviewResponse, ImportResultResponse } from "../types";
+import type { ImportPreviewResponse } from "../types";
 
 const STEPS = [
   { label: "Upload", description: "Choose a CSV file" },
@@ -24,13 +28,23 @@ const NONE_VALUE = "__none__";
 
 export function LeadImportWizard(): React.ReactElement {
   const router = useRouter();
-  const { previewImport, isPreviewing, commitImport, isCommitting } = useImportLeads();
+  const queryClient = useQueryClient();
+  const { previewImport, isPreviewing, queueImport, isQueueing } = useImportLeads();
 
   const [step, setStep] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
-  const [result, setResult] = useState<ImportResultResponse | null>(null);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const { data: job } = useImportJob(jobId);
+  const finished = job?.status === "completed" || job?.status === "failed";
+  const { data: problemRows = [] } = useImportRows(jobId ?? "", "failed", Boolean(jobId) && finished);
+  const retry = useRetryImport();
+
+  // Refresh the leads list once the background import finishes.
+  useEffect(() => {
+    if (job?.status === "completed") void queryClient.invalidateQueries({ queryKey: ["leads", "list"] });
+  }, [job?.status, queryClient]);
 
   async function handleFilesAdded(files: File[]): Promise<void> {
     const selected = files[0];
@@ -45,8 +59,8 @@ export function LeadImportWizard(): React.ReactElement {
   async function handleCommit(): Promise<void> {
     if (!file) return;
     const activeMapping = Object.fromEntries(Object.entries(mapping).filter(([, field]) => field !== NONE_VALUE));
-    const importResult = await commitImport({ file, mapping: activeMapping });
-    setResult(importResult);
+    const queued = await queueImport({ file, mapping: activeMapping });
+    setJobId(queued.id);
     setStep(2);
   }
 
@@ -55,7 +69,7 @@ export function LeadImportWizard(): React.ReactElement {
     setFile(null);
     setPreview(null);
     setMapping({});
-    setResult(null);
+    setJobId(null);
   }
 
   return (
@@ -133,26 +147,56 @@ export function LeadImportWizard(): React.ReactElement {
               </div>
             </CardContent>
           </Card>
+          {!Object.values(mapping).includes("email") && (
+            <p className="text-body-sm text-danger">Map one column to “email”. Every lead needs an email.</p>
+          )}
           <div className="flex justify-between">
             <Button variant="outline" onClick={reset}>
               Start over
             </Button>
-            <Button onClick={handleCommit} isLoading={isCommitting}>
+            <Button
+              onClick={handleCommit}
+              isLoading={isQueueing}
+              disabled={!Object.values(mapping).includes("email")}
+            >
               Import {preview.total_rows} lead{preview.total_rows === 1 ? "" : "s"}
             </Button>
           </div>
         </div>
       )}
 
-      {step === 2 && result && (
+      {step === 2 && job && (
         <div className="flex flex-col gap-4">
+          {!finished && (
+            <Card>
+              <CardContent className="flex flex-col gap-3 pt-6">
+                <p className="text-body-sm font-medium text-foreground">
+                  {job.status === "queued" ? "Waiting to start..." : "Importing..."} {job.processed_rows} of{" "}
+                  {job.total_rows} rows done
+                </p>
+                <Progress value={job.total_rows ? (job.processed_rows / job.total_rows) * 100 : 0} />
+                <p className="text-body-sm text-muted-foreground">
+                  You can leave this page. The import keeps running and new leads appear on the Leads page.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+
+          {job.status === "failed" && (
+            <Alert variant="danger" icon={XCircle}>
+              <AlertDescription>
+                The import stopped after {job.processed_rows} of {job.total_rows} rows: {job.error_message}
+              </AlertDescription>
+            </Alert>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <SummaryStat icon={CheckCircle2} tone="success" label="Imported" value={result.successful_count} />
-            <SummaryStat icon={AlertTriangle} tone="warning" label="Duplicates skipped" value={result.duplicate_count} />
-            <SummaryStat icon={XCircle} tone="danger" label="Failed" value={result.failed_count} />
+            <SummaryStat icon={CheckCircle2} tone="success" label="Imported" value={job.created_count} />
+            <SummaryStat icon={AlertTriangle} tone="warning" label="Duplicates skipped" value={job.skipped_count} />
+            <SummaryStat icon={XCircle} tone="danger" label="Failed" value={job.failed_count} />
           </div>
 
-          {result.failed_rows.length > 0 && (
+          {finished && problemRows.length > 0 && (
             <Card>
               <CardContent className="pt-6">
                 <p className="mb-3 text-body-sm font-medium text-foreground">Failed rows</p>
@@ -165,14 +209,14 @@ export function LeadImportWizard(): React.ReactElement {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {result.failed_rows.map((row) => (
+                      {problemRows.map((row) => (
                         <TableRow key={row.row_number}>
                           <TableCell>{row.row_number}</TableCell>
                           <TableCell>
                             <div className="flex flex-wrap gap-1">
-                              {row.errors.map((error, i) => (
+                              {row.reasons.map((reason, i) => (
                                 <Badge key={i} variant="danger">
-                                  {error}
+                                  {reason}
                                 </Badge>
                               ))}
                             </div>
@@ -186,17 +230,34 @@ export function LeadImportWizard(): React.ReactElement {
             </Card>
           )}
 
-          {result.successful_count === 0 && result.failed_count === 0 && result.duplicate_count === 0 && (
-            <Alert variant="info" icon={AlertTriangle}>
-              <AlertDescription>The file had no importable rows.</AlertDescription>
-            </Alert>
-          )}
+          {job.status === "completed" &&
+            job.created_count === 0 &&
+            job.failed_count === 0 &&
+            job.skipped_count === 0 && (
+              <Alert variant="info" icon={AlertTriangle}>
+                <AlertDescription>The file had no importable rows.</AlertDescription>
+              </Alert>
+            )}
 
-          <div className="flex justify-between">
+          <div className="flex flex-wrap justify-between gap-2">
             <Button variant="outline" onClick={reset}>
               Import another file
             </Button>
-            <Button onClick={() => router.push("/leads")}>View leads</Button>
+            <div className="flex flex-wrap gap-2">
+              {finished && job.failed_count + job.skipped_count > 0 && (
+                <Button variant="outline" onClick={() => void leadSourceService.downloadImportProblems(job.id)}>
+                  <Download className="size-4" />
+                  Download problem rows
+                </Button>
+              )}
+              {job.status === "failed" && (
+                <Button variant="outline" onClick={() => retry.mutate(job.id)} isLoading={retry.isPending}>
+                  <RotateCcw className="size-4" />
+                  Retry
+                </Button>
+              )}
+              <Button onClick={() => router.push("/leads")}>View leads</Button>
+            </div>
           </div>
         </div>
       )}
