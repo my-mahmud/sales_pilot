@@ -55,6 +55,7 @@ export interface ContactResponse {
   source_ref: string | null;
   import_job_id: string | null;
   lead_count: number;
+  last_activity_at: string | null;
   archived_at: string | null;
   created_at: string;
   updated_at: string;
@@ -76,7 +77,15 @@ export interface ContactPayload {
   lifecycle_status?: ContactLifecycleStatus;
 }
 
-export type ContactSortField = "created_at" | "updated_at" | "first_name" | "last_name" | "email" | "lifecycle_status" | "icp_score";
+export type ContactSortField =
+  | "created_at"
+  | "updated_at"
+  | "first_name"
+  | "last_name"
+  | "email"
+  | "lifecycle_status"
+  | "icp_score"
+  | "last_activity_at";
 
 export interface ContactsQuery {
   search?: string;
@@ -90,6 +99,12 @@ export interface ContactsQuery {
   seniority?: string[];
   department?: string[];
   enrichment_status?: string[];
+  owner_id?: string;
+  job_title?: string;
+  /** false = B2C contacts without a company */
+  has_company?: boolean;
+  list_id?: string;
+  ids?: string[];
   archived?: boolean;
   sort_by?: ContactSortField;
   sort_desc?: boolean;

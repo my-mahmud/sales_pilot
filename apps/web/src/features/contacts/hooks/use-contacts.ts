@@ -25,6 +25,14 @@ export function useContacts(query: ContactsQuery) {
   };
 }
 
+export function useContact(contactId: string) {
+  return useQuery({
+    queryKey: ["contacts", "detail", contactId] as const,
+    queryFn: () => contactService.getContact(contactId),
+    enabled: Boolean(contactId),
+  });
+}
+
 export function useContactMutations() {
   const queryClient = useQueryClient();
   const invalidate = (): void => {

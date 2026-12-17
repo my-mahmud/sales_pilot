@@ -7,13 +7,18 @@ import { useMemo, useState } from "react";
 import { DataTableColumnHeader, DataTableRowActions, DataTableToolbar } from "@/components/data-table";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Archive, ArchiveRestore, MailCheck, Pencil, Target, Users } from "@/icons";
+import { Archive, ArchiveRestore, Download, ListPlus, MailCheck, Pencil, Target, Users, X } from "@/icons";
+import { toast } from "sonner";
+import { crmService } from "@/features/crm/services/crm.service";
+import { AddToListDialog } from "@/features/lists/components/add-to-list-dialog";
+import { normalizeApiError } from "@/lib/api/errors";
 import { CompaniesTablePagination } from "@/features/companies/components/companies-table-pagination";
 import { usePermissions } from "@/features/auth/hooks/use-permissions";
 import { VerificationBadge } from "@/features/verification/components/verification-badge";
@@ -56,7 +61,21 @@ const VERIFICATION_OPTIONS: MultiSelectOption[] = (
   ["valid", "invalid", "risky", "catch_all", "unknown", "error", "unverified"] as const
 ).map((status) => ({ value: status, label: STATUS_LABELS[status] }));
 
-const SORTABLE: ContactSortField[] = ["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status", "icp_score"];
+const SORTABLE: ContactSortField[] = [
+  "created_at",
+  "updated_at",
+  "first_name",
+  "last_name",
+  "email",
+  "lifecycle_status",
+  "icp_score",
+  "last_activity_at",
+];
+
+const COMPANY_OPTIONS: MultiSelectOption[] = [
+  { value: "yes", label: "Has a company" },
+  { value: "no", label: "No company" },
+];
 
 const BAND_OPTIONS: MultiSelectOption[] = [
   { value: "A", label: "Band A" },
@@ -74,9 +93,13 @@ const SENIORITY_OPTIONS: MultiSelectOption[] = [
 export interface ContactsTableProps {
   onEditContact: (contact: ContactResponse) => void;
   onCreateContact: () => void;
+  /** Only members of this list (list detail page). */
+  listId?: string;
+  /** Shown as a row action when set (list detail page). */
+  onRemoveFromList?: (contact: ContactResponse) => void;
 }
 
-export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableProps): React.ReactElement {
+export function ContactsTable({ onEditContact, onCreateContact, listId, onRemoveFromList }: ContactsTableProps): React.ReactElement {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 350);
   const [lifecycleFilter, setLifecycleFilter] = useState<string[]>([]);
@@ -87,6 +110,10 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   const [seniorityFilter, setSeniorityFilter] = useState<string[]>([]);
   const [enrich, setEnrich] = useState<{ ids: string[]; mode: "enrich" | "score" } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [companyFilter, setCompanyFilter] = useState<string[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [addToList, setAddToList] = useState<string[] | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [sorting, setSorting] = useState<SortingState>([{ id: "created_at", desc: true }]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -98,6 +125,8 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   const canBulkVerify = hasPermission("verification.bulk");
   const canEnrich = hasPermission("enrichment.run");
   const canBulkEnrich = hasPermission("enrichment.bulk");
+  const canExport = hasPermission("contacts.export");
+  const canManageLists = hasPermission("lists.update");
   const { archive, restore } = useContactMutations();
 
   const sortId = sorting[0]?.id as ContactSortField | undefined;
@@ -110,18 +139,84 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
       icp_band: bandFilter.length ? bandFilter : undefined,
       seniority: seniorityFilter.length ? seniorityFilter : undefined,
       archived: showArchived || undefined,
+      has_company: companyFilter.length === 1 ? companyFilter[0] === "yes" : undefined,
+      list_id: listId,
       sort_by: sortId && SORTABLE.includes(sortId) ? sortId : "created_at",
       sort_desc: sorting[0]?.desc ?? true,
       page,
       page_size: pageSize,
     }),
-    [debouncedSearch, lifecycleFilter, sourceFilter, verificationFilter, bandFilter, seniorityFilter, showArchived, sortId, sorting, page, pageSize],
+    [
+      debouncedSearch,
+      lifecycleFilter,
+      sourceFilter,
+      verificationFilter,
+      bandFilter,
+      seniorityFilter,
+      showArchived,
+      companyFilter,
+      listId,
+      sortId,
+      sorting,
+      page,
+      pageSize,
+    ],
   );
 
   const { contacts, meta, isLoading } = useContacts(query);
+  const pageIds = contacts.map((contact) => contact.id);
+  const allOnPageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const someOnPageSelected = pageIds.some((id) => selected.has(id));
+  const toggle = (id: string, on: boolean): void =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  async function exportCsv(ids?: string[]): Promise<void> {
+    setExporting(true);
+    try {
+      const filters: Record<string, unknown> = { ...query };
+      delete filters.page;
+      delete filters.page_size;
+      const blob = await crmService.exportContacts(ids ? { ids } : filters);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `contacts-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      toast.error(normalizeApiError(error).message);
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const columns = useMemo<ColumnDef<ContactResponse>[]>(
     () => [
+      {
+        id: "select",
+        enableSorting: false,
+        enableHiding: false,
+        header: () => (
+          <Checkbox
+            aria-label="Select all on this page"
+            checked={allOnPageSelected}
+            indeterminate={!allOnPageSelected && someOnPageSelected}
+            onCheckedChange={(value) => pageIds.forEach((id) => toggle(id, value === true))}
+          />
+        ),
+        cell: ({ row }) => (
+          <Checkbox
+            aria-label={`Select ${row.original.full_name || row.original.email || "contact"}`}
+            checked={selected.has(row.original.id)}
+            onCheckedChange={(value) => toggle(row.original.id, value === true)}
+          />
+        ),
+      },
       {
         id: "first_name",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Name" />,
@@ -131,9 +226,12 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
             <div className="flex items-center gap-3">
               <Avatar size="sm" fallback={getInitials(contact.full_name || contact.email || "?")} />
               <div className="flex min-w-0 flex-col">
-                <span className="truncate text-body-sm font-medium text-foreground">
-                  {contact.full_name || "—"}
-                </span>
+                <Link
+                  href={`/contacts/${contact.id}`}
+                  className="truncate text-body-sm font-medium text-foreground hover:underline"
+                >
+                  {contact.full_name || contact.email || "—"}
+                </Link>
                 {contact.job_title && (
                   <span className="truncate text-caption text-muted-foreground">{contact.job_title}</span>
                 )}
@@ -227,6 +325,17 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
           ),
       },
       {
+        id: "last_activity_at",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Last activity" />,
+        cell: ({ row }) => (
+          <span className="text-body-sm text-muted-foreground">
+            {row.original.last_activity_at
+              ? formatDistanceToNow(new Date(row.original.last_activity_at), { addSuffix: true })
+              : "—"}
+          </span>
+        ),
+      },
+      {
         id: "created_at",
         header: ({ column }) => <DataTableColumnHeader column={column} title="Created" />,
         cell: ({ row }) => (
@@ -243,7 +352,7 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         cell: ({ row }) => {
           const contact = row.original;
           const canVerifyRow = canVerify && Boolean(contact.email);
-          if (!canUpdate && !canArchive && !canVerifyRow && !canEnrich) return null;
+          if (!canUpdate && !canArchive && !canVerifyRow && !canEnrich && !onRemoveFromList) return null;
           return (
             <DataTableRowActions>
               {canUpdate && (
@@ -264,6 +373,12 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
                   Verify email
                 </DropdownMenuItem>
               )}
+              {onRemoveFromList && (
+                <DropdownMenuItem onSelect={() => onRemoveFromList(contact)}>
+                  <X className="size-4" />
+                  Remove from list
+                </DropdownMenuItem>
+              )}
               {canArchive && (
                 <DropdownMenuItem
                   onSelect={() => (contact.archived_at ? restore.mutate(contact.id) : archive.mutate(contact.id))}
@@ -277,7 +392,8 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         },
       },
     ],
-    [archive, restore, canUpdate, canArchive, canVerify, canEnrich, onEditContact],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toggle/pageIds derive from `selected` and `contacts`
+    [archive, restore, canUpdate, canArchive, canVerify, canEnrich, onEditContact, onRemoveFromList, selected, contacts],
   );
 
   const table = useReactTable({
@@ -304,6 +420,7 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
       verificationFilter.length ||
       bandFilter.length ||
       seniorityFilter.length ||
+      companyFilter.length ||
       showArchived,
   );
   const pageContactIdsWithEmail = contacts.filter((contact) => contact.email).map((contact) => contact.id);
@@ -370,6 +487,22 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
               placeholder="Seniority"
               className="w-36"
             />
+            <MultiSelect
+              options={COMPANY_OPTIONS}
+              values={companyFilter}
+              onValuesChange={(values) => {
+                setCompanyFilter(values);
+                setPage(1);
+              }}
+              placeholder="Company"
+              className="w-36"
+            />
+            {canExport && (
+              <Button type="button" variant="outline" size="sm" isLoading={exporting} onClick={() => void exportCsv()}>
+                <Download className="size-4" />
+                Export
+              </Button>
+            )}
             {canBulkEnrich && contacts.length > 1 && (
               <Button
                 type="button"
@@ -407,6 +540,39 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
           </>
         }
       />
+      {selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/50 px-4 py-2">
+          <span className="text-body-sm font-medium text-foreground">{selected.size} selected</span>
+          {canManageLists && (
+            <Button size="sm" variant="outline" onClick={() => setAddToList([...selected])}>
+              <ListPlus className="size-4" />
+              Add to list
+            </Button>
+          )}
+          {canBulkVerify && (
+            <Button size="sm" variant="outline" onClick={() => setVerifyContactIds([...selected])}>
+              <MailCheck className="size-4" />
+              Verify
+            </Button>
+          )}
+          {canBulkEnrich && (
+            <Button size="sm" variant="outline" onClick={() => setEnrich({ ids: [...selected], mode: "enrich" })}>
+              <Target className="size-4" />
+              Enrich
+            </Button>
+          )}
+          {canExport && (
+            <Button size="sm" variant="outline" isLoading={exporting} onClick={() => void exportCsv([...selected])}>
+              <Download className="size-4" />
+              Export
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+            <X className="size-4" />
+            Clear
+          </Button>
+        </div>
+      )}
       <div className="max-h-[36rem] overflow-auto">
         <Table>
           <TableHeader>
@@ -444,14 +610,16 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
                 <TableCell colSpan={visibleColumnCount} className="h-64">
                   <EmptyState
                     icon={Users}
-                    title={isFiltered ? "No contacts match" : "No contacts yet"}
+                    title={isFiltered ? "No contacts match" : listId ? "This list is empty" : "No contacts yet"}
                     description={
                       isFiltered
                         ? "Try a different search or clear the filters."
-                        : "Contacts are created when you add leads, import a CSV or sync a sheet. You can also add one by hand."
+                        : listId
+                          ? "Select contacts on the Contacts page and choose Add to list, or add a whole segment."
+                          : "Contacts are created when you add leads, import a CSV or sync a sheet. You can also add one by hand."
                     }
                     action={
-                      !isFiltered && hasPermission("contacts.create") ? (
+                      !isFiltered && !listId && hasPermission("contacts.create") ? (
                         <Button size="sm" onClick={onCreateContact}>
                           Create contact
                         </Button>
@@ -481,9 +649,17 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         target="contact"
         ids={verifyContactIds ?? []}
       />
+      <AddToListDialog
+        contactIds={addToList ?? []}
+        open={addToList !== null}
+        onOpenChange={(open) => {
+          if (!open) setAddToList(null);
+        }}
+        onAdded={() => setSelected(new Set())}
+      />
       <CompaniesTablePagination
         meta={meta}
-        selectedCount={0}
+        selectedCount={selected.size}
         onPageChange={setPage}
         onPageSizeChange={(size) => {
           setPageSize(size);

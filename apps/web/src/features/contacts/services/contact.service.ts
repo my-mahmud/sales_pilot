@@ -27,6 +27,11 @@ export async function getContacts(
   };
 }
 
+export async function getContact(contactId: string): Promise<ContactResponse> {
+  const { data } = await apiClient.get<ApiResponse<ContactResponse>>(`/contacts/${contactId}`);
+  return data.data as ContactResponse;
+}
+
 export async function createContact(payload: ContactPayload): Promise<ContactResponse> {
   const { data } = await apiClient.post<ApiResponse<ContactResponse>>("/contacts", payload);
   return data.data as ContactResponse;
@@ -47,4 +52,4 @@ export async function restoreContact(contactId: string): Promise<ContactResponse
   return data.data as ContactResponse;
 }
 
-export const contactService = { getContacts, createContact, updateContact, archiveContact, restoreContact };
+export const contactService = { getContacts, getContact, createContact, updateContact, archiveContact, restoreContact };

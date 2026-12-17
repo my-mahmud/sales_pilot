@@ -178,4 +178,13 @@ export {
   Quote,
   Cloud,
   Infinity as InfinityIcon,
+  // CRM Phases 4-5: merge, lists, segments, timeline
+  GitMerge,
+  ListChecks,
+  ListPlus,
+  PhoneCall,
+  StickyNote,
+  Undo2,
+  Split,
+  FilterX,
 } from "lucide-react";
