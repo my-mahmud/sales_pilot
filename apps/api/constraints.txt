@@ -29,6 +29,7 @@ dnspython==2.8.0
 docstring_parser==0.18.0
 ecdsa==0.19.2
 email-validator==2.3.0
+execnet==2.1.2
 fastapi==0.139.0
 filetype==1.2.0
 google-api-core==2.32.0
@@ -114,6 +115,7 @@ Pygments==2.20.0
 pyparsing==3.3.2
 pytest==9.1.1
 pytest-asyncio==1.4.0
+pytest-xdist==3.9.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.2
 python-jose==3.5.0
