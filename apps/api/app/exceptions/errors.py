@@ -116,6 +116,15 @@ class ValidationError(AppError):
     default_message = "The submitted data is invalid."
 
 
+class RuleValidationError(AppError):
+    """Segment rules that name an unknown field or operator, or a value of
+    the wrong type (CRM Phase 5). 422 like Pydantic's own validation."""
+
+    status_code = 422
+    error_code = "invalid_rules"
+    default_message = "The segment rules are not valid."
+
+
 # ─── Rate limiting ─────────────────────────────────────────────────────────────
 
 class RateLimitExceededError(AppError):

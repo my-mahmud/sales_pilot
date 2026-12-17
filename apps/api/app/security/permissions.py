@@ -32,6 +32,10 @@ RESOURCE_ACTIONS: dict[str, tuple[str, ...]] = {
     "contacts": ("create", "read", "update", "delete", "import", "export", "bulk", "merge"),
     # Possible-duplicate review queue; merging also needs contacts.merge.
     "duplicates": ("read", "resolve"),
+    # Lists and segments (CRM Phase 5). read for every role; write for
+    # owner/admin/manager/sales (docs/crm/permissions.md).
+    "lists": ("create", "read", "update", "delete"),
+    "segments": ("create", "read", "update", "delete"),
     # Email verification (CRM Phase 2). run = verify one lead/contact; bulk =
     # verify a selection (owner/admin only, decision 14); manage = providers,
     # API keys, default pipeline, quotas and forced re-checks.
@@ -98,7 +102,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         *_all("leads", "companies", "notes", "attachments", "reports"),
         ("contacts", "create"), ("contacts", "read"), ("contacts", "update"), ("contacts", "delete"),
         ("contacts", "import"),
-        *_all("duplicates"),
+        *_all("duplicates", "lists", "segments"),
         ("verification", "run"),
         ("enrichment", "run"), ("enrichment", "bulk"),
         ("icp", "read"),
@@ -128,6 +132,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("verification", "run"),
         ("enrichment", "run"),
         ("icp", "read"),
+        *_all("lists", "segments"),
         ("notes", "manage"),
         ("attachments", "manage"),
         ("campaigns", "read"),
@@ -139,6 +144,8 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("leads", "read"),
         ("companies", "read"),
         ("contacts", "read"),
+        ("lists", "read"),
+        ("segments", "read"),
         ("campaigns", "read"),
         ("reports", "read"),
         ("notifications", "manage"),
@@ -148,6 +155,8 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("leads", "read"),
         ("companies", "read"),
         ("contacts", "read"),
+        ("lists", "read"),
+        ("segments", "read"),
         ("campaigns", "read"),
         ("reports", "read"),
         ("analytics", "read"),
