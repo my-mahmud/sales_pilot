@@ -470,6 +470,8 @@ class EmailSendingService:
             organization_id=email.organization_id, lead_id=lead.id, actor_id=actor.id,
             activity_type=ActivityTypeEnum.EMAIL_SENT,
             summary=f"Email sent to {lead.full_name} by {actor.full_name}",
+            entity_type="email", entity_id=email.id, idempotency_key=f"email_sent:{email.id}",
+            metadata={"campaign_id": str(email.campaign_id)} if getattr(email, "campaign_id", None) else None,
         )
         await self.notifications.create(
             organization_id=email.organization_id, user_id=lead.owner_id or actor.id,

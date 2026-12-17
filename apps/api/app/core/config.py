@@ -132,6 +132,39 @@ class Settings(BaseSettings):
     research_website_fetch_timeout_seconds: int = 8
     research_website_max_bytes: int = 500_000
 
+    # ─── Email verification (CRM Phase 2, services/verification/) ──────────────
+    # Platform-level fallback credentials. An organization's own keys, saved in
+    # Settings > Email verification, take precedence. A provider with neither
+    # is shown as "not configured" and can't be picked.
+    reacher_base_url: str | None = None  # e.g. http://reacher.internal:8080 (self-hosted, port 25 open)
+    reacher_secret: str | None = None  # sent as x-reacher-secret if the server sets RCH__HEADER_SECRET
+    zerobounce_api_key: str | None = None
+    neverbounce_api_key: str | None = None
+    hunter_api_key: str | None = None
+    # Run verifications inside the API process instead of the `verification`
+    # Celery queue. Tests and local runs without a worker only.
+    verification_execute_eagerly: bool = False
+    verification_bulk_max_emails: int = 10_000
+
+    # ─── Enrichment + ICP scoring (CRM Phase 3) ───────────────────────────────
+    # Jev (TypeSafe System One) platform fallback; a key saved in Settings → ICP
+    # scoring (encrypted per organization) takes precedence.
+    jev_api_key: str | None = None
+    jev_base_url: str = "https://api.typesafe.ai"
+    # Tests / no-worker local runs: run enrichment/scoring jobs inside the API process.
+    enrichment_execute_eagerly: bool = False
+    enrichment_bulk_max_records: int = 5_000
+    icp_rescore_debounce_seconds: int = 30
+
+    # ─── CRM experience + segmentation (CRM Phases 4-5) ───────────────────────
+    # Tests / no-worker local runs: run CRM jobs (duplicate scan, add segment
+    # to list) inside the API process instead of the `crm` Celery queue.
+    crm_jobs_execute_eagerly: bool = False
+    # Most contacts one "add segment to list" job may add (row cap, SEG-07).
+    segment_max_rows: int = 100_000
+    # Segment preview: count is exact; first page is at most this many rows.
+    segment_preview_max_page_size: int = 100
+
     # ─── File uploads (organization/company logos, lead/company attachments) ──
     # "local" writes to `upload_dir` (must be a Docker volume, not
     # container-ephemeral storage, to survive rebuilds) and serves it back via

@@ -12,9 +12,12 @@ class NoteRepository:
         self.db = db
 
     async def get_by_id(
-        self, note_id: uuid.UUID, *, lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None
+        self, note_id: uuid.UUID, *, lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None,
+        contact_id: uuid.UUID | None = None,
     ) -> Note | None:
         conditions = [Note.id == note_id]
+        if contact_id is not None:
+            conditions.append(Note.contact_id == contact_id)
         if lead_id is not None:
             conditions.append(Note.lead_id == lead_id)
         if company_id is not None:
@@ -44,12 +47,22 @@ class NoteRepository:
         )
         return list(result)
 
+    async def list_for_contact(self, contact_id: uuid.UUID) -> list[Note]:
+        result = await self.db.scalars(
+            select(Note)
+            .options(selectinload(Note.author))
+            .where(Note.contact_id == contact_id)
+            .order_by(Note.is_pinned.desc(), Note.created_at.desc())
+        )
+        return list(result)
+
     async def create(
         self, *, organization_id: uuid.UUID, author_id: uuid.UUID | None, content: str, is_pinned: bool,
-        lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None,
+        lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None, contact_id: uuid.UUID | None = None,
     ) -> Note:
         note = Note(
-            organization_id=organization_id, lead_id=lead_id, company_id=company_id, author_id=author_id,
+            organization_id=organization_id, lead_id=lead_id, company_id=company_id, contact_id=contact_id,
+            author_id=author_id,
             content=content, is_pinned=is_pinned, created_by=author_id, updated_by=author_id,
         )
         self.db.add(note)

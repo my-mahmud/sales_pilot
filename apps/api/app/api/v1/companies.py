@@ -7,8 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_permission, require_plan_feature
 from app.database.session import get_db
+from app.schemas.crm import TimelineActivityResponse
+from app.services.crm.activity_service import ActivityService
 from app.models.identity.models import Organization, User
-from app.repositories.activity_repository import ActivityRepository
 from app.repositories.ai_job_repository import AIJobRepository
 from app.repositories.company_repository import CompanyRepository
 from app.repositories.tag_repository import TagRepository
@@ -19,7 +20,6 @@ from app.schemas.companies import (
     BulkActionError,
     BulkActionResponse,
     BulkCompanyActionRequest,
-    CompanyActivityResponse,
     CompanyAttachmentResponse,
     CompanyCreateRequest,
     CompanyEmployeeResponse,
@@ -31,7 +31,6 @@ from app.schemas.companies import (
 from app.schemas.leads import NoteCreateRequest, NoteUpdateRequest
 from app.schemas.company_serializers import (
     serialize_company,
-    serialize_company_activity,
     serialize_company_attachment,
     serialize_company_note,
     serialize_company_tag,
@@ -451,22 +450,22 @@ async def delete_company_note(
 # ─── Activities ─────────────────────────────────────────────────────────────────
 
 
-@router.get("/{company_id}/activities", response_model=ApiResponse[list[CompanyActivityResponse]])
+@router.get("/{company_id}/activities", response_model=ApiResponse[list[TimelineActivityResponse]])
 async def list_company_activities(
     company_id: uuid.UUID,
+    types: list[str] | None = Query(default=None, alias="type", description="Only these activity types"),
+    include_contacts: bool = Query(default=False, description="Also show events of the company's current contacts"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     user: User = Depends(require_permission("companies", "read")),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[CompanyActivityResponse]]:
+) -> ApiResponse[list[TimelineActivityResponse]]:
     await CompanyService(db).require_company(company_id, user.organization_id)
-    activities, total = await ActivityRepository(db).list_for_company(
-        company_id, page=page, page_size=page_size
+    rows, total = await ActivityService(db).company_timeline(
+        user.organization_id, company_id, page=page, page_size=page_size, types=types,
+        include_contacts=include_contacts,
     )
-    return ApiResponse(
-        data=[serialize_company_activity(a) for a in activities],
-        meta={"page": page, "page_size": page_size, "total": total},
-    )
+    return ApiResponse(data=rows, meta={"page": page, "page_size": page_size, "total": total})
 
 
 # ─── Attachments ────────────────────────────────────────────────────────────────

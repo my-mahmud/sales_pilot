@@ -18,6 +18,23 @@ from app.models.identity.models import (  # noqa: F401,E501
 from app.models.crm.models import (  # noqa: F401
     Company, Contact, Lead, LeadScore, Tag, LeadTag, Note, Activity, Attachment,
 )
+from app.models.crm.acquisition import (  # noqa: F401
+    LeadSource, ImportJob, ImportRow, ImportFile,
+)
+from app.models.crm.verification import (  # noqa: F401
+    EmailVerificationSettings, EmailVerificationProviderConfig, EmailVerificationJob,
+    EmailVerificationRun, EmailVerificationResult,
+)
+from app.models.crm.icp import (  # noqa: F401
+    IcpSettings, IcpProfile, IcpScore, IcpDecision, EnrichmentJob, EnrichmentJobItem,
+    EnrichmentResult, ResearchSource, FieldConflict,
+)
+from app.models.crm.relationships import (  # noqa: F401
+    ContactCompanyRelationship, DuplicateCandidate, ContactMerge, CrmJob,
+)
+from app.models.crm.audiences import (  # noqa: F401
+    ContactList, ContactListMembership, Segment,
+)
 from app.models.campaigns.models import (  # noqa: F401
     Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
 )

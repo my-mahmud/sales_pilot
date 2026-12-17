@@ -153,23 +153,12 @@ export interface CompanyAttachmentResponse {
   created_at: string;
 }
 
-export interface CompanyActivityResponse {
-  id: string;
-  company_id: string;
-  actor_id: string | null;
-  actor_name: string | null;
-  activity_type: string;
-  summary: string | null;
-  metadata: Record<string, unknown> | null;
-  occurred_at: string;
-}
-
 export interface CompanyEmployeeResponse {
   id: string;
   full_name: string;
   job_title: string | null;
   department: string | null;
-  email: string;
+  email: string | null;
   phone: string | null;
   status: string;
   is_decision_maker: boolean | null;

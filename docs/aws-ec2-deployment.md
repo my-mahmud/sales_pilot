@@ -37,28 +37,29 @@ It replaces the two-server RDS design in `docs/aws-deployment.md`. Section 13.1 
 | Secrets in AWS Secrets Manager | One secret, read by the server on every deploy |
 | Your own domain | One DNS record and one setting; HTTPS is automatic |
 
-**Cost:** about $40 a month in us-east-1 (t3.medium about $30, 60 GB of disk about $5, public IP about $4, Secrets Manager $0.40, the rest small). This is an estimate; check the AWS calculator for your region.
+**Cost:** about $40 a month in us-west-2 (t3.medium about $30, 60 GB of disk about $5, public IP about $4, Secrets Manager $0.40, the rest small). This is an estimate; check the AWS calculator for your region.
 
 **Limits of one server:**
 - You can lose up to 30 minutes of data if the data disk is destroyed.
 - Each deploy causes a few seconds of interruption.
 - If the server is down, the site is down.
 
-### Values to write down
+### Your values
 
-| Name | Example | Yours |
-|---|---|---|
-| `REPO` | | `my-mahmud/sales_pilot` |
-| `REGION` | `us-east-1` | |
-| `ACCOUNT_ID` | 12 digits, top right of the AWS console | |
-| `DOMAIN` | `sales.codexmine.com` | |
-| `OPS_BUCKET` | `salespilot-ops-<ACCOUNT_ID>` | |
-| `MEDIA_BUCKET` | `salespilot-media-<ACCOUNT_ID>` | |
-| `INSTANCE_ID` | `i-0abc...` (Part 3) | |
-| `PUBLIC_IP` | Elastic IP (Part 3) | |
-| `DEPLOY_ROLE_ARN` | `arn:aws:iam::...` (Part 4) | |
+These are already filled in everywhere below. Only the last three rows are still open.
 
-Where you see `<LIKE_THIS>` below, replace it with your value.
+| Name | Value |
+|---|---|
+| `REPO` | `my-mahmud/sales_pilot` |
+| `REGION` | `us-west-2` (Oregon) |
+| `ACCOUNT_ID` | `078434747640` |
+| `DOMAIN` | `sales.mkmahmud.dev` |
+| `OPS_BUCKET` | `sales-pilot-bucket` |
+| `MEDIA_BUCKET` | `sales-pilot-media-bucket` |
+| `DEPLOY_ROLE_ARN` | `arn:aws:iam::078434747640:role/salespilot-github-deploy` (exists after 4.3, if you use that exact name) |
+| `KEY_FILE` | Path of your `.pem` file, without `.pem`: replace `<KEY_FILE>` in 3.3 and Part 13 |
+| `INSTANCE_ID` | **after Part 3**: replace `<INSTANCE_ID>` in 4.3 and 4.4 |
+| `PUBLIC_IP` | **after Part 3**: replace `<PUBLIC_IP>` in 3.3, Part 5 and Part 13 |
 
 ---
 
@@ -94,12 +95,12 @@ Still to do:
 1. Sign in as root once: **Security credentials** → turn on **MFA**. Do not create root access keys.
 2. **IAM Identity Center** or **IAM → Users**: create an admin user for daily work, with MFA. Use it from here on.
 3. **Billing → Budgets → Create budget** → monthly, $60, with an email alert.
-4. Choose your region at the top right and stay in it.
+4. Choose **US West (Oregon) `us-west-2`** at the top right and stay in it. Secrets, ECR, the server and both buckets must all be there.
 
 ## 2.2 Private bucket for backups and releases
 
 **S3 → Create bucket**
-- Name: `<OPS_BUCKET>`
+- Name: `sales-pilot-bucket`
 - **Block all public access: ON**
 - **Bucket Versioning: Enable**
 - Encryption: SSE-S3 (the default)
@@ -119,7 +120,7 @@ Then bucket → **Management → Create lifecycle rule**, once per row:
 Company logos must be public. Lead and company attachments stay private.
 
 **S3 → Create bucket**
-- Name: `<MEDIA_BUCKET>`
+- Name: `sales-pilot-media-bucket`
 - Block public access: keep the two **ACL** options ticked and untick the two **bucket policy** options
 - **Bucket Versioning: Enable**
 
@@ -133,7 +134,7 @@ Bucket → **Permissions → Bucket policy**:
     "Effect": "Allow",
     "Principal": "*",
     "Action": "s3:GetObject",
-    "Resource": "arn:aws:s3:::<MEDIA_BUCKET>/logos/*"
+    "Resource": "arn:aws:s3:::sales-pilot-media-bucket/logos/*"
   }]
 }
 ```
@@ -157,15 +158,15 @@ In each one: **Lifecycle policy → Create rule** → image status *Any*, *Image
   "Version": "2012-10-17",
   "Statement": [
     { "Sid": "Settings", "Effect": "Allow", "Action": "secretsmanager:GetSecretValue",
-      "Resource": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:salespilot/prod/env-??????" },
+      "Resource": "arn:aws:secretsmanager:us-west-2:078434747640:secret:salespilot/prod/env-??????" },
     { "Sid": "BackupsNoDelete", "Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject"],
-      "Resource": "arn:aws:s3:::<OPS_BUCKET>/db/*" },
+      "Resource": "arn:aws:s3:::sales-pilot-bucket/db/*" },
     { "Sid": "Releases", "Effect": "Allow", "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::<OPS_BUCKET>/releases/*" },
+      "Resource": "arn:aws:s3:::sales-pilot-bucket/releases/*" },
     { "Sid": "Media", "Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
-      "Resource": "arn:aws:s3:::<MEDIA_BUCKET>/*" },
+      "Resource": "arn:aws:s3:::sales-pilot-media-bucket/*" },
     { "Sid": "List", "Effect": "Allow", "Action": "s3:ListBucket",
-      "Resource": ["arn:aws:s3:::<OPS_BUCKET>", "arn:aws:s3:::<MEDIA_BUCKET>"] },
+      "Resource": ["arn:aws:s3:::sales-pilot-bucket", "arn:aws:s3:::sales-pilot-media-bucket"] },
     { "Sid": "Metrics", "Effect": "Allow", "Action": "cloudwatch:PutMetricData", "Resource": "*",
       "Condition": { "StringEquals": { "cloudwatch:namespace": "SalesPilot" } } }
   ]
@@ -192,9 +193,9 @@ Name it `salespilot-server-role`.
 | Name | `salespilot` |
 | AMI | **Ubuntu Server 24.04 LTS**, 64-bit **x86** |
 | Type | `t3.medium` (4 GB). Do not go smaller: seven containers run here |
-| Key pair | **Proceed without a key pair** |
+| Key pair | Create or choose one, and keep the `.pem` file safe. Never put it in the project or GitHub |
 | Network | Default VPC, a public subnet, auto-assign public IP **Enable** |
-| Security group | New, `salespilot-sg`: allow **HTTP 80** and **HTTPS 443** from anywhere. **Remove the SSH 22 rule** |
+| Security group | New, `salespilot-sg`: allow **HTTP 80** and **HTTPS 443** from anywhere, and **SSH 22 from My IP only** (never `0.0.0.0/0`) |
 | Root disk | 30 GB gp3, encrypted |
 | Second disk (**Add new volume**) | 30 GB gp3, encrypted, device `/dev/sdf`, **Delete on termination: No** |
 | Advanced → IAM instance profile | `salespilot-server-role` |
@@ -202,28 +203,77 @@ Name it `salespilot-server-role`.
 | Advanced → Metadata version | V2 only (token required) |
 | Advanced → **Metadata response hop limit** | **2** (with 1, containers may fail to reach S3) |
 
-Then **EC2 → Elastic IPs → Allocate → Associate** with this instance. Write down `PUBLIC_IP` and `INSTANCE_ID`.
+Then **EC2 → Elastic IPs → Allocate → Associate** with this instance. Associating it changes the server's public IP, so an open SSH session drops: connect again with the Elastic IP.
 
-## 3.3 Prepare the server
+If SSH times out later, your own IP has probably changed: security group → **Edit inbound rules** → SSH → **My IP**.
 
-Open a terminal with **EC2 → select the instance → Connect → Session Manager → Connect**. It needs no SSH and no key. If Session Manager is greyed out, wait five minutes, then check the instance role.
+## 3.3 Prepare the server (SSH terminal)
+
+Run everything here **on the server**, one block at a time, in order. If a block shows an error, stop there.
+
+**1. Connect and become root.** From your computer:
+
+```bash
+ssh -i <KEY_FILE>.pem ubuntu@<PUBLIC_IP>
+```
+
+Then, on the server. The prompt must end with `#`:
 
 ```bash
 sudo -i
-lsblk
 ```
 
-Find the empty 30 GB disk: no partitions and no mount point. It is usually `nvme1n1`, but **check, because the next step formats it**.
+**2. Read the server's own details.** Write down the instance ID and public IP:
 
 ```bash
-DEV=/dev/nvme1n1        # change this if lsblk shows something else
+T=$(curl -sX PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+M() { curl -s -H "X-aws-ec2-metadata-token: $T" "http://169.254.169.254/latest/meta-data/$1"; echo; }
+M instance-id                        # INSTANCE_ID
+M public-ipv4                        # PUBLIC_IP (must be the Elastic IP)
+M placement/region                   # must be us-west-2
+M iam/security-credentials/          # must be salespilot-server-role
+grep PRETTY_NAME /etc/os-release     # must be Ubuntu 24.04
+uname -m                             # must be x86_64
+```
 
-# Format only if the disk is blank
-blkid "$DEV" || mkfs.ext4 -L salespilot "$DEV"
+If the role shows `404`: EC2 → select the instance → **Actions → Security → Modify IAM role** → `salespilot-server-role`.
+
+**3. Find the data disk.**
+
+```bash
+lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT
+```
+
+You should see two entries of type `disk` (ignore the `loop` lines):
+- The **system disk** has partitions under it, and one is mounted on `/`. **Never touch this one.**
+- The **data disk** has nothing under it and no mount point. It is usually `nvme1n1`.
+
+Both can be 30 GB, so do not choose by size. If there is only one disk: EC2 → **Volumes → Create volume** (30 GB gp3, encrypted, the **same availability zone** as the server) → **Attach volume** as `/dev/sdf`, then run `lsblk` again.
+
+**4. Format and mount it.** Change the first line if your data disk has another name:
+
+```bash
+DEV=/dev/nvme1n1
+lsblk "$DEV"                         # check again: no partitions, no mount point
+blkid -p "$DEV"                      # a blank disk prints nothing
+```
+
+- `blkid` printed **nothing**: the disk is blank. Format it with the next block.
+- It printed `TYPE="ext4"`: it already holds data from an earlier setup. **Skip the next block.**
+- **Anything else: stop.** It is the wrong disk.
+
+```bash
+mkfs.ext4 -L salespilot "$DEV"
+```
+
+Mount it:
+
+```bash
 mkdir -p /data /etc/salespilot /opt/salespilot/releases
-echo "UUID=$(blkid -s UUID -o value "$DEV") /data ext4 defaults,nofail 0 2" >> /etc/fstab
+grep -q ' /data ' /etc/fstab || echo "UUID=$(blkid -s UUID -o value "$DEV") /data ext4 defaults,nofail 0 2" >> /etc/fstab
 systemctl daemon-reload
-mount /data && df -h /data
+mount /data
+df -h /data                          # must show about 30G on /data
 ```
 
 Make Docker wait for that disk. Without this, Postgres could start on an empty folder after a reboot:
@@ -231,46 +281,80 @@ Make Docker wait for that disk. Without this, Postgres could start on an empty f
 ```bash
 mkdir -p /etc/systemd/system/docker.service.d
 printf '[Unit]\nRequiresMountsFor=/data\n' > /etc/systemd/system/docker.service.d/data.conf
+systemctl daemon-reload
 ```
 
-Add swap, Docker and the AWS CLI:
+**5. Add swap:**
 
 ```bash
 fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
-echo "/swapfile none swap sw 0 0" >> /etc/fstab
+grep -q '^/swapfile ' /etc/fstab || echo "/swapfile none swap sw 0 0" >> /etc/fstab
+free -h                              # Swap must show 2.0Gi
+```
 
+**6. Install Docker:**
+
+```bash
 apt-get update
 apt-get install -y ca-certificates curl unzip jq unattended-upgrades
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
-  > /etc/apt/sources.list.d/docker.list
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" > /etc/apt/sources.list.d/docker.list
 apt-get update
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
-
-curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
-unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install
 systemctl enable --now docker
 ```
 
-Tell the server who it is:
+If it says it could not get a lock, the server is installing its own updates. Wait two minutes and run the block again.
+
+**7. Install the AWS CLI:**
+
+```bash
+curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -qo /tmp/awscli.zip -d /tmp && /tmp/aws/install --update
+```
+
+Do **not** run `aws configure`. The server uses its role, so no AWS keys belong on it.
+
+**8. Save the server settings:**
 
 ```bash
 cat > /etc/salespilot/server.env <<'EOF'
-AWS_REGION=<REGION>
-ECR_REGISTRY=<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com
-OPS_BUCKET=<OPS_BUCKET>
+AWS_REGION=us-west-2
+ECR_REGISTRY=078434747640.dkr.ecr.us-west-2.amazonaws.com
+OPS_BUCKET=sales-pilot-bucket
 SECRET_ID=salespilot/prod/env
 EOF
 ```
 
-Check it:
+**9. Check everything:**
 
 ```bash
 docker compose version
-aws sts get-caller-identity          # must show salespilot-server-role
-aws s3 ls s3://<OPS_BUCKET>          # no error
-reboot                               # then reconnect and run: df -h /data
+aws sts get-caller-identity --query Arn --output text    # must contain salespilot-server-role
+aws s3 ls s3://sales-pilot-bucket                        # no error (empty is fine)
+snap services amazon-ssm-agent                           # must say active
+```
+
+You connect with SSH, but **GitHub deploys through SSM**, so the last line matters. If the agent is missing or inactive:
+
+```bash
+snap install amazon-ssm-agent --classic
+snap start --enable amazon-ssm-agent
+```
+
+If you attached the role after launching the server, also run `snap restart amazon-ssm-agent`. Then open AWS console → **Systems Manager → Fleet Manager**: the server must be listed as **Online** within a few minutes. If it is not, deploys cannot work.
+
+**10. Reboot and check that it comes back.** This closes your SSH session:
+
+```bash
+reboot
+```
+
+Wait a minute, connect again, run `sudo -i`, then:
+
+```bash
+df -h /data && free -h && systemctl is-active docker     # /data mounted, 2.0Gi swap, active
 ```
 
 ---
@@ -309,7 +393,7 @@ gh api repos/my-mahmud/sales_pilot/actions/oidc/customization/sub --jq '.sub_cla
   "Version": "2012-10-17",
   "Statement": [{
     "Effect": "Allow",
-    "Principal": { "Federated": "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com" },
+    "Principal": { "Federated": "arn:aws:iam::078434747640:oidc-provider/token.actions.githubusercontent.com" },
     "Action": "sts:AssumeRoleWithWebIdentity",
     "Condition": {
       "StringEquals": {
@@ -333,18 +417,18 @@ Name it `salespilot-github-deploy`. Then add an **inline policy**:
     { "Effect": "Allow",
       "Action": ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload",
                  "ecr:GetDownloadUrlForLayer", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"],
-      "Resource": ["arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/salespilot-api",
-                   "arn:aws:ecr:<REGION>:<ACCOUNT_ID>:repository/salespilot-web"] },
-    { "Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::<OPS_BUCKET>/releases/*" },
+      "Resource": ["arn:aws:ecr:us-west-2:078434747640:repository/salespilot-api",
+                   "arn:aws:ecr:us-west-2:078434747640:repository/salespilot-web"] },
+    { "Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::sales-pilot-bucket/releases/*" },
     { "Effect": "Allow", "Action": "ssm:SendCommand",
-      "Resource": ["arn:aws:ssm:<REGION>::document/AWS-RunShellScript",
-                   "arn:aws:ec2:<REGION>:<ACCOUNT_ID>:instance/<INSTANCE_ID>"] },
+      "Resource": ["arn:aws:ssm:us-west-2::document/AWS-RunShellScript",
+                   "arn:aws:ec2:us-west-2:078434747640:instance/<INSTANCE_ID>"] },
     { "Effect": "Allow", "Action": "ssm:GetCommandInvocation", "Resource": "*" }
   ]
 }
 ```
 
-Write down the role ARN (`DEPLOY_ROLE_ARN`).
+Its ARN must be `arn:aws:iam::078434747640:role/salespilot-github-deploy`.
 
 ## 4.4 GitHub variables
 
@@ -352,11 +436,11 @@ Repository → **Settings → Secrets and variables → Actions → Variables** 
 
 | Variable | Value |
 |---|---|
-| `AWS_REGION` | `<REGION>` |
-| `AWS_DEPLOY_ROLE_ARN` | `<DEPLOY_ROLE_ARN>` |
+| `AWS_REGION` | `us-west-2` |
+| `AWS_DEPLOY_ROLE_ARN` | `arn:aws:iam::078434747640:role/salespilot-github-deploy` |
 | `EC2_INSTANCE_ID` | `<INSTANCE_ID>` |
-| `OPS_BUCKET` | `<OPS_BUCKET>` |
-| `DOMAIN` | `<DOMAIN>`, without `https://` |
+| `OPS_BUCKET` | `sales-pilot-bucket` |
+| `DOMAIN` | `sales.mkmahmud.dev`, without `https://` |
 
 Delete the old secrets if they exist: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `EC2_SSH_KEY`, `EC2_HOST`, `EC2_USER`, `BACKEND_PRIVATE_IP`. Then delete that old access key in IAM too.
 
@@ -368,12 +452,12 @@ At your DNS provider, add:
 
 | Type | Name | Value | TTL |
 |---|---|---|---|
-| A | `sales` (or your subdomain) | `<PUBLIC_IP>` | 300 |
+| A | `sales` (in the `mkmahmud.dev` zone) | `<PUBLIC_IP>` | 300 |
 
 - Do not add an AAAA record.
 - On Cloudflare, set the record to **DNS only** (grey cloud).
 
-Check that it returns your IP: `nslookup <DOMAIN>`. Do not continue until it does. Caddy obtains the HTTPS certificate on the first deploy and renews it by itself.
+Check that it returns your IP: `nslookup sales.mkmahmud.dev`. Do not continue until it does. Caddy obtains the HTTPS certificate on the first deploy and renews it by itself.
 
 ---
 
@@ -396,10 +480,10 @@ All settings live in **one secret**, `salespilot/prod/env`, as JSON. Nothing sec
 
    | Key | Value |
    |---|---|
-   | `DOMAIN` | `<DOMAIN>`, without `https://` |
+   | `DOMAIN` | `sales.mkmahmud.dev`, without `https://` |
    | `ACME_EMAIL` | Your email, for HTTPS certificate notices |
-   | `CORS_ORIGINS`, `FRONTEND_URL`, `API_BASE_URL` | `https://<DOMAIN>`, no slash at the end |
-   | `S3_BUCKET_NAME` / `S3_REGION` | `<MEDIA_BUCKET>` / `<REGION>` |
+   | `CORS_ORIGINS`, `FRONTEND_URL`, `API_BASE_URL` | `https://sales.mkmahmud.dev`, no slash at the end |
+   | `S3_BUCKET_NAME` / `S3_REGION` | `sales-pilot-media-bucket` / `us-west-2` |
    | `SMTP_*` | Account emails: verification, password reset, invitations |
    | `OUTREACH_SMTP_*` | Campaign emails. Use a different sender from `SMTP_*` |
    | AI keys | At least the key for `AI_DEFAULT_PROVIDER` |
@@ -417,7 +501,7 @@ All settings live in **one secret**, `salespilot/prod/env`, as JSON. Nothing sec
 4. Check it from the server as root (this does not print the values):
 
    ```bash
-   aws secretsmanager get-secret-value --secret-id salespilot/prod/env --region <REGION> \
+   aws secretsmanager get-secret-value --secret-id salespilot/prod/env --region us-west-2 \
      --query SecretString --output text | jq 'keys | length'
    ```
 
@@ -449,7 +533,7 @@ These files are already in the project.
 
 They are committed and pushed to the `dev` branch. `main` still has the older code until the first release in Part 9.
 
-Wait for **CI** to turn green on `dev` in the Actions tab before Part 8. A failing check blocks every merge.
+A push to `dev` runs nothing. **CI** runs when a pull request `dev` → `main` is open, and again on each push to `dev` while it stays open. Once Part 8 is done, a failing check blocks the merge.
 
 **Adding or upgrading a Python package:** change `pyproject.toml`, install it in your venv, run the tests, then update its line in `apps/api/constraints.txt`. Images use exactly those versions.
 
@@ -512,15 +596,15 @@ Pushing and merging are the same permission on GitHub, so this means only `biplo
 1. As `biplobcoder1`, open the pull request `dev` → `main`. Wait for four green checks.
 2. Click **Merge pull request**.
 3. Watch **Actions → Deploy to AWS**. The first run is the slowest, because every image is built and pulled for the first time.
-4. Open `https://<DOMAIN>`.
+4. Open `https://sales.mkmahmud.dev`.
 
 The database starts empty and the migrations create every table and the billing plans. Register your first account through the website.
 
-On the server (Session Manager, then `sudo -i`):
+On the server (SSH, then `sudo -i`):
 
 ```bash
 docker ps                                       # 7 containers
-curl -s https://<DOMAIN>/api/v1/health/ready    # "status":"ready"
+curl -s https://sales.mkmahmud.dev/api/v1/health/ready    # "status":"ready"
 systemctl list-timers salespilot-backup.timer
 ```
 
@@ -557,7 +641,7 @@ The test restores into a scratch database and drops it, so it is safe on the liv
 | Disk filling | `SalesPilot` / `DataDiskUsedPercent`, Maximum, 1 hour | Greater than 80 | Default |
 | Server failing | `AWS/EC2` / `StatusCheckFailed` for your instance, Maximum, 1 minute | 1 or more, 5 of 5 datapoints | Default |
 
-The first two metrics appear only after the first backup. "Treat as bad" matters most: if backups silently stop, you get an email. Add a free uptime monitor on `https://<DOMAIN>/api/v1/health/ready` as well.
+The first two metrics appear only after the first backup. "Treat as bad" matters most: if backups silently stop, you get an email. Add a free uptime monitor on `https://sales.mkmahmud.dev/api/v1/health/ready` as well.
 
 ---
 
@@ -566,9 +650,9 @@ The first two metrics appear only after the first backup. "Treat as bad" matters
 | Service | What to set |
 |---|---|
 | **Email** | SMTP values in the secret. Use port **587**; AWS blocks port 25 by default. Add SPF, DKIM and DMARC records for the sending domain |
-| **Stripe webhook** | `https://<DOMAIN>/api/v1/webhooks/billing/stripe` with events `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`. Put its `whsec_...` in `STRIPE_WEBHOOK_SECRET` |
+| **Stripe webhook** | `https://sales.mkmahmud.dev/api/v1/webhooks/billing/stripe` with events `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`. Put its `whsec_...` in `STRIPE_WEBHOOK_SECRET` |
 | **Stripe prices** | Follow `docs/aws-deployment.md` section 13.1. Without the price IDs, a paid checkout does not upgrade the customer |
-| **Google Calendar** | Redirect URI in Google Cloud must match exactly: `https://<DOMAIN>/api/v1/integrations/google-calendar/callback` |
+| **Google Calendar** | Redirect URI in Google Cloud must match exactly: `https://sales.mkmahmud.dev/api/v1/integrations/google-calendar/callback` |
 | **AI** | API key matching `AI_DEFAULT_PROVIDER` |
 
 To run the Stripe price script from section 13.1 on this server, open Python in the API container:
@@ -614,12 +698,10 @@ docker exec -it salespilot-postgres psql -U salespilot salespilot
 df -h / /data && free -h
 ```
 
-**Use a database tool from your computer** (needs the AWS CLI and its Session Manager plugin):
+**Use a database tool from your computer.** Keep this SSH tunnel open in a terminal:
 
 ```bash
-aws ssm start-session --target <INSTANCE_ID> \
-  --document-name AWS-StartPortForwardingSession \
-  --parameters '{"portNumber":["5432"],"localPortNumber":["15432"]}'
+ssh -i <KEY_FILE>.pem -N -L 15432:127.0.0.1:5432 ubuntu@<PUBLIC_IP>
 ```
 
 Connect to `localhost:15432`, user and database `salespilot`.
@@ -634,7 +716,7 @@ Connect to `localhost:15432`, user and database `salespilot`.
 |---|---|---|
 | Bad release | Roll back (above) | None |
 | Data deleted or damaged | `restore-db.sh list`, then `restore-db.sh restore <KEY>`. The current data is kept in a second database | Since that backup |
-| Server broken, data disk fine | Stop it and detach the data disk. Launch a new server in the **same availability zone**, attach the old disk, do 3.3 (the `blkid` check will not format it). Move the Elastic IP. Update `EC2_INSTANCE_ID` **and** the instance ID in the 4.3 policy. Run the deploy | None |
+| Server broken, data disk fine | Stop it and detach the data disk. Launch a new server in the **same availability zone**, attach the old disk, do 3.3 (in step 4, **skip the format block**). Move the Elastic IP. Update `EC2_INSTANCE_ID` **and** the instance ID in the 4.3 policy. Run the deploy | None |
 | Data disk lost | Same, with a new disk. Deploy, then `restore-db.sh restore latest` **using a backup from before the failure**: pick its key from `list`, because `latest` is the new empty database | Up to 30 minutes |
 
 Practise the server replacement once before you have real customers.
@@ -659,7 +741,7 @@ Practise the server replacement once before you have real customers.
 | Browser calls `localhost:8000` | `DOMAIN` was empty at build time. Fix the variable and deploy again |
 | Upload fails with a credentials error | Metadata hop limit is 1. Set it to 2: EC2 → Actions → Instance settings → Modify instance metadata options |
 | Emails or campaigns do not run | `docker logs salespilot-worker-1` and `salespilot-beat-1` |
-| Opens and clicks are not tracked | `API_BASE_URL` must be `https://<DOMAIN>` |
+| Opens and clicks are not tracked | `API_BASE_URL` must be `https://sales.mkmahmud.dev` |
 | PR waits for a check forever | A job was renamed. Match the names in the branch rule |
 
 ---
@@ -670,13 +752,13 @@ Practise the server replacement once before you have real customers.
 - [ ] A developer account **cannot** push to or merge into `main` (tested)
 - [ ] A PR from a branch other than `dev` fails `source-branch` (tested)
 - [ ] Merging `dev` → `main` deployed automatically
-- [ ] `https://<DOMAIN>` works and the certificate is valid
+- [ ] `https://sales.mkmahmud.dev` works and the certificate is valid
 - [ ] Registering, email verification and login work
 - [ ] A logo upload shows up; an attachment downloads
 - [ ] Backups appear in S3 every 30 minutes
 - [ ] `restore-db.sh test latest` passed
 - [ ] The SNS email is confirmed and all three alarms exist
 - [ ] Secrets are in Secrets Manager, with a copy of the Part 6 keys in the password manager
-- [ ] No port 22 rule, and no AWS keys in GitHub
+- [ ] Port 22 is open to your IP only, and there are no AWS keys in GitHub or on the server
 - [ ] Stripe test payment upgrades the account, then live keys are set
 - [ ] Server reboot tested: the site comes back by itself

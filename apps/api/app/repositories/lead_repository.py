@@ -6,6 +6,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.repositories.icp_filters import icp_conditions
 from app.models.crm.models import Activity, Attachment, Lead, LeadTag, Note, Tag
 
 
@@ -109,6 +110,7 @@ class LeadRepository:
         "created_at": Lead.created_at,
         "updated_at": Lead.updated_at,
         "priority": Lead.priority,
+        "icp_score": Lead.icp_score,
     }
 
     async def list_for_organization(
@@ -133,6 +135,14 @@ class LeadRepository:
         created_to: datetime | None = None,
         updated_from: datetime | None = None,
         updated_to: datetime | None = None,
+        verification_status: list[str] | None = None,
+        icp_profile_id: uuid.UUID | None = None,
+        icp_score_min: float | None = None,
+        icp_score_max: float | None = None,
+        icp_band: list[str] | None = None,
+        seniority: list[str] | None = None,
+        department: list[str] | None = None,
+        enrichment_status: list[str] | None = None,
         sort_by: str = "created_at",
         sort_desc: bool = True,
         page: int = 1,
@@ -163,6 +173,17 @@ class LeadRepository:
 
         if status:
             conditions.append(Lead.status.in_(status))
+        if verification_status:
+            # "unverified" = never checked (NULL).
+            named = [s for s in verification_status if s != "unverified"]
+            verification_conditions = [Lead.email_verification_status.in_(named)] if named else []
+            if "unverified" in verification_status:
+                verification_conditions.append(Lead.email_verification_status.is_(None))
+            conditions.append(or_(*verification_conditions))
+        conditions.extend(icp_conditions(
+            Lead, "lead", icp_profile_id=icp_profile_id, score_min=icp_score_min, score_max=icp_score_max,
+            bands=icp_band, seniority=seniority, department=department, enrichment_status=enrichment_status,
+        ))
         if source:
             conditions.append(Lead.source.in_(source))
         if owner_ids:
@@ -212,7 +233,7 @@ class LeadRepository:
         total = await self.db.scalar(count_query) or 0
 
         sort_column = self._SORT_COLUMNS.get(sort_by, Lead.created_at)
-        order = sort_column.desc() if sort_desc else sort_column.asc()
+        order = sort_column.desc().nulls_last() if sort_desc else sort_column.asc().nulls_last()
         base_query = (
             base_query.options(selectinload(Lead.tags), selectinload(Lead.owner))
             .order_by(order, Lead.id.desc())

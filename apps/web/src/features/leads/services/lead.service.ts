@@ -1,4 +1,5 @@
 import type { AIJobResponse, AIOutputResponse } from "@/features/ai/types";
+import type { ImportJobResponse } from "@/features/lead-sources/types";
 import { apiClient } from "@/lib/api/client";
 import type { ApiResponse } from "@/types/api";
 import type {
@@ -35,11 +36,25 @@ import type {
   TagResponse,
 } from "../types";
 
+/** Repeats list values as `key=a&key=b`, the form FastAPI reads (axios would send `key[]=a`). */
+function toSearchParams(query: LeadsQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value)) value.forEach((item) => params.append(key, String(item)));
+    else params.append(key, String(value));
+  }
+  return params;
+}
+
 export async function getLeads(
   query: LeadsQuery = {},
   signal?: AbortSignal,
 ): Promise<{ leads: LeadResponse[]; meta: PaginationMeta }> {
-  const { data } = await apiClient.get<ApiResponse<LeadResponse[]>>("/leads", { params: query, signal });
+  const { data } = await apiClient.get<ApiResponse<LeadResponse[]>>("/leads", {
+    params: toSearchParams(query),
+    signal,
+  });
   return {
     leads: data.data ?? [],
     meta: (data.meta as unknown as PaginationMeta) ?? { page: 1, page_size: 25, total: 0 },
@@ -96,6 +111,19 @@ export async function commitImport(file: File, mapping: Record<string, string>):
   formData.append("mode", "commit");
   formData.append("mapping", JSON.stringify(mapping));
   const { data } = await apiClient.post<ApiResponse<ImportResultResponse>>("/leads/import", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  if (!data.data) throw new Error("Import failed.");
+  return data.data;
+}
+
+/** Stores the file and imports it in the background (202); follow progress at GET /imports/{id}. */
+export async function queueImport(file: File, mapping: Record<string, string>): Promise<ImportJobResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("mode", "queue");
+  formData.append("mapping", JSON.stringify(mapping));
+  const { data } = await apiClient.post<ApiResponse<ImportJobResponse>>("/leads/import", formData, {
     headers: { "Content-Type": "multipart/form-data" },
   });
   if (!data.data) throw new Error("Import failed.");
@@ -347,6 +375,7 @@ export const leadService = {
   bulkLeadAction,
   previewImport,
   commitImport,
+  queueImport,
   exportLeads,
   getNotes,
   createNote,

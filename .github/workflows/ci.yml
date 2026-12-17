@@ -65,7 +65,12 @@ jobs:
         run: |
           psql -h 127.0.0.1 -U postgres -c "CREATE DATABASE migration_check"
           alembic upgrade head
-      - run: pytest -q
+          # Fails when the models and the migrations disagree (a model change
+          # without a migration, or the reverse).
+          alembic check
+      # 4 workers, each on its own database (<name>_gw0..3, created by conftest.py)
+      # and Redis DB, cuts the run from ~25 to ~8 minutes.
+      - run: pytest -q -n 4
 
   docker:
     runs-on: ubuntu-latest

@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.enrichment.provenance import record_manual_edit
+from app.services.icp.triggers import records_changed
 from app.core.utils import json_safe as _json_safe
 from app.exceptions.errors import NotFoundError, ValidationError
 from app.models.crm.models import Company
@@ -120,6 +122,11 @@ class CompanyService:
 
         before = {field: getattr(company, field) for field in changes}
         company = await self.companies.update(company, changes, updated_by=actor.id)
+        changed_fields = {f for f in changes if before.get(f) != changes[f]}
+        await record_manual_edit(
+            self.db, organization_id=company.organization_id, record_type="company", record_id=company.id,
+            values={f: changes[f] for f in changed_fields}, actor_id=actor.id,
+        )
 
         await self._log_field_changes(company, before, changes, actor)
 
@@ -138,6 +145,7 @@ class CompanyService:
             changes={"before": _json_safe(before), "after": _json_safe(changes)},
         )
         await self.db.commit()
+        await records_changed(self.db, company.organization_id, "company", [company.id], changed_fields)
         return await self.companies.get_by_id(company.id, company.organization_id)  # type: ignore[return-value]
 
     async def _log_field_changes(

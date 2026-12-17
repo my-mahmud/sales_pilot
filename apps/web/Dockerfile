@@ -1,8 +1,18 @@
-FROM node:22-alpine AS build
+FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/package.json
 RUN npm ci
+
+# Local development only (docker-compose.override.yml): the sources are mounted
+# over /app and `next dev` reloads on every save. Production never builds this stage.
+FROM deps AS dev
+WORKDIR /app/apps/web
+ENV NEXT_TELEMETRY_DISABLED=1
+EXPOSE 3000
+CMD ["npx", "next", "dev", "--hostname", "0.0.0.0", "--port", "3000"]
+
+FROM deps AS build
 COPY . .
 WORKDIR /app/apps/web
 # Next.js inlines NEXT_PUBLIC_* into the browser bundle at build time, so it must

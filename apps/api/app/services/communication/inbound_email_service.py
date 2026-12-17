@@ -158,6 +158,7 @@ class InboundEmailService:
             activity_type=ActivityTypeEnum.EMAIL_REPLIED,
             summary=f"Reply received from {lead.full_name}" if is_matched
             else f"Reply received from unmatched sender {parsed.from_email}",
+            entity_type="message", entity_id=message.id, idempotency_key=f"reply:{message.id}",
         )
         await self.audit_log.record(
             organization_id=organization_id, actor_id=None, actor_email=None,

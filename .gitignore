@@ -16,4 +16,8 @@ __pycache__/
 deploy/*.secrets.json
 postgres_data/
 redis_data/
-prompts/
+/prompts/*
+!/prompts/phases/
+aws.txt
+# TypeScript incremental build cache
+*.tsbuildinfo

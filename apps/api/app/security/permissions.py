@@ -27,6 +27,24 @@ RESOURCE_ACTIONS: dict[str, tuple[str, ...]] = {
     "campaigns": ("create", "read", "update", "delete", "manage"),
     "leads": ("create", "read", "update", "delete", "import", "export", "bulk"),
     "companies": ("create", "read", "update", "delete", "export", "bulk"),
+    # CRM foundation (docs/crm/permissions.md). export, bulk and merge are
+    # owner/admin only (CRM decision 14); "delete" archives.
+    "contacts": ("create", "read", "update", "delete", "import", "export", "bulk", "merge"),
+    # Possible-duplicate review queue; merging also needs contacts.merge.
+    "duplicates": ("read", "resolve"),
+    # Lists and segments (CRM Phase 5). read for every role; write for
+    # owner/admin/manager/sales (docs/crm/permissions.md).
+    "lists": ("create", "read", "update", "delete"),
+    "segments": ("create", "read", "update", "delete"),
+    # Email verification (CRM Phase 2). run = verify one lead/contact; bulk =
+    # verify a selection (owner/admin only, decision 14); manage = providers,
+    # API keys, default pipeline, quotas and forced re-checks.
+    "verification": ("run", "bulk", "manage"),
+    # Enrichment + ICP scoring (CRM Phase 3). run = enrich/score one record or a
+    # selection's estimate; bulk = bulk jobs; icp.read = see profiles/scores;
+    # icp.manage = edit profiles, scoring settings, Jev key, rescore all.
+    "enrichment": ("run", "bulk"),
+    "icp": ("read", "manage"),
     "notes": ("manage",),
     "attachments": ("manage",),
     # Module 12: reports were read-only (dashboard-embedded); the Reports
@@ -82,6 +100,12 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         # OWNER/ADMIN only, see the RESOURCE_ACTIONS comment above).
         ("campaigns", "create"), ("campaigns", "read"), ("campaigns", "update"), ("campaigns", "delete"),
         *_all("leads", "companies", "notes", "attachments", "reports"),
+        ("contacts", "create"), ("contacts", "read"), ("contacts", "update"), ("contacts", "delete"),
+        ("contacts", "import"),
+        *_all("duplicates", "lists", "segments"),
+        ("verification", "run"),
+        ("enrichment", "run"), ("enrichment", "bulk"),
+        ("icp", "read"),
         ("analytics", "read"),
         # Managers can see AI activity/spend but not reconfigure providers,
         # agents, or prompts (OWNER/ADMIN only, via ai.manage).
@@ -102,6 +126,13 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("companies", "create"),
         ("companies", "read"),
         ("companies", "update"),
+        ("contacts", "create"),
+        ("contacts", "read"),
+        ("contacts", "update"),
+        ("verification", "run"),
+        ("enrichment", "run"),
+        ("icp", "read"),
+        *_all("lists", "segments"),
         ("notes", "manage"),
         ("attachments", "manage"),
         ("campaigns", "read"),
@@ -112,6 +143,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
     RoleNameEnum.MEMBER: [
         ("leads", "read"),
         ("companies", "read"),
+        ("contacts", "read"),
+        ("lists", "read"),
+        ("segments", "read"),
         ("campaigns", "read"),
         ("reports", "read"),
         ("notifications", "manage"),
@@ -120,6 +154,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
     RoleNameEnum.VIEWER: [
         ("leads", "read"),
         ("companies", "read"),
+        ("contacts", "read"),
+        ("lists", "read"),
+        ("segments", "read"),
         ("campaigns", "read"),
         ("reports", "read"),
         ("analytics", "read"),
