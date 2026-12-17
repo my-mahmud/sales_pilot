@@ -15,16 +15,14 @@ Import is a two-call flow, deliberately stateless server-side:
 import csv
 import io
 import uuid
-from datetime import datetime, timezone
 
 from fastapi import UploadFile
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions.errors import ValidationError
-from app.models.crm.models import Activity, Lead
-from app.models.enums import ActivityTypeEnum, AuditActionEnum, LeadStatusEnum
+from app.models.crm.models import Lead
+from app.models.enums import AuditActionEnum
 from app.models.identity.models import User
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.repositories.lead_repository import LeadRepository
@@ -35,6 +33,9 @@ from app.schemas.leads import (
     ImportResultResponse,
     LeadCreateRequest,
 )
+from app.services.crm.acquisition_service import AcquisitionService
+from app.services.crm.import_jobs import IMPORT_WARNINGS_KEY, ImportJobRecorder, build_ingest_records
+from app.services.crm.normalization import normalize_company_size, normalize_email
 
 # Canonical import target fields, with auto-detect synonyms. "full_name" is a
 # virtual target — matched rows get split into first_name/last_name at
@@ -133,76 +134,46 @@ class LeadImportExportService:
                 errors={"mapping": ["No identifying field mapped."]},
             )
 
-        seen_emails: set[str] = set()
-        failed_rows: list[ImportFailedRow] = []
-        duplicate_count = 0
-        to_create: list[dict] = []
-        tag_assignments: list[list[str]] = []
+        # Shared pipeline (services/crm/acquisition_service.py): email required,
+        # duplicate emails skipped, lead created as `new` with a linked contact.
+        records = build_ingest_records(rows, mapping, self._row_to_fields)
+        job = await ImportJobRecorder(self.db).start(
+            organization_id=organization_id, job_type="csv_import", trigger="manual",
+            actor_id=actor.id, total_rows=len(rows),
+        )
+        results = await AcquisitionService(self.db).ingest(
+            organization_id=organization_id,
+            records=records,
+            source="csv_import",
+            actor_id=actor.id,
+            activity_summary=f"Imported via CSV by {actor.full_name}",
+            import_job_id=job.id,
+        )
+        await ImportJobRecorder(self.db).finish(job, records, results)
 
-        for index, row in enumerate(rows, start=2):  # header is row 1
-            try:
-                fields = self._row_to_fields(row, mapping)
-            except ValidationError as exc:
-                failed_rows.append(ImportFailedRow(row_number=index, errors=exc.errors.get("row", [exc.message]) if exc.errors else [exc.message], data=row))
-                continue
-
-            email = fields.get("email")
-            if email:
-                email_lower = email.lower()
-                if email_lower in seen_emails or await self.leads.get_by_email(organization_id, email_lower):
-                    duplicate_count += 1
-                    continue
-                seen_emails.add(email_lower)
-
-            if not any([fields.get("first_name"), fields.get("last_name"), fields.get("email"), fields.get("company_name")]):
-                failed_rows.append(
-                    ImportFailedRow(row_number=index, errors=["Row has no name, email, or company."], data=row)
-                )
-                continue
-
-            tags = fields.pop("tags", [])
-            fields.setdefault("source", "csv_import")
-            fields.setdefault("status", LeadStatusEnum.NEW.value)
-            to_create.append(fields)
-            tag_assignments.append(tags)
-
-        created_ids: list[uuid.UUID] = []
-        for fields, tags in zip(to_create, tag_assignments):
-            lead = await self.leads.create(organization_id=organization_id, created_by=actor.id, **fields)
-            if tags:
-                tag_rows = await self.tags.get_or_create_many(organization_id, tags)
-                await self.tags.set_tags_for_lead(lead, tag_rows)
-            created_ids.append(lead.id)
-
-        if created_ids:
-            now = datetime.now(timezone.utc)
-            await self.db.execute(
-                insert(Activity),
-                [
-                    {
-                        "organization_id": organization_id,
-                        "lead_id": lead_id,
-                        "actor_id": actor.id,
-                        "activity_type": ActivityTypeEnum.LEAD_IMPORTED.value,
-                        "summary": f"Imported via CSV by {actor.full_name}",
-                        "occurred_at": now,
-                    }
-                    for lead_id in created_ids
-                ],
-            )
+        created = sum(1 for r in results if r.outcome == "created")
+        duplicates = sum(1 for r in results if r.outcome == "skipped_duplicate")
+        raw_by_row = {record.row_number: record.raw or {} for record in records}
+        failed_rows = [
+            ImportFailedRow(row_number=r.row_number, errors=r.reasons, data=raw_by_row.get(r.row_number, {}))
+            for r in results if r.outcome == "failed"
+        ]
 
         await self.audit_log.record(
             organization_id=organization_id, actor_id=actor.id, actor_email=actor.email,
             action=AuditActionEnum.IMPORT, resource_type="lead", resource_id=None,
-            changes={"created": len(created_ids), "failed": len(failed_rows), "duplicates": duplicate_count},
+            changes={
+                "created": created, "failed": len(failed_rows), "duplicates": duplicates,
+                "import_job_id": str(job.id),
+            },
         )
         await self.db.commit()
 
         return ImportResultResponse(
             total_rows=len(rows),
-            successful_count=len(created_ids),
+            successful_count=created,
             failed_count=len(failed_rows),
-            duplicate_count=duplicate_count,
+            duplicate_count=duplicates,
             failed_rows=failed_rows[:200],  # cap the payload for very large failed batches
         )
 
@@ -218,6 +189,19 @@ class LeadImportExportService:
                     fields["first_name"] = first
                 if last:
                     fields["last_name"] = last
+            elif target == "email":
+                # Clean before validating so 'mailto:' / '<...>' / stray spaces
+                # don't reject the row (same rule as the shared pipeline).
+                fields["email"] = normalize_email(raw_value) or raw_value
+            elif target == "company_size":
+                size = normalize_company_size(raw_value)
+                if size:
+                    fields["company_size"] = size
+                else:
+                    # Optional field: keep the row, leave size blank, tell the user.
+                    fields.setdefault(IMPORT_WARNINGS_KEY, []).append(
+                        f"Company size '{raw_value}' wasn't recognised, so it was left blank."
+                    )
             elif target == "tags":
                 fields["tags"] = [t.strip() for t in raw_value.split(",") if t.strip()]
             elif target in ("priority", "employee_count"):
@@ -240,7 +224,7 @@ class LeadImportExportService:
                 fields[target] = raw_value
 
         try:
-            LeadCreateRequest.model_validate(fields)
+            LeadCreateRequest.model_validate({k: v for k, v in fields.items() if k != IMPORT_WARNINGS_KEY})
         except PydanticValidationError as exc:
             messages = [f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}" for err in exc.errors()]
             raise ValidationError("Row failed validation.", errors={"row": messages}) from exc

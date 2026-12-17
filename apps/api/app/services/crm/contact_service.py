@@ -1,0 +1,314 @@
+"""
+Contacts module (PRD ACQ-01): create, list, read, update, archive and restore
+CRM contacts.
+
+Rules shared with the ingestion pipeline (services/crm/acquisition_service.py):
+- Values are cleaned with services/crm/normalization.py; the email is matched
+  on its normalized form and the phone keeps an E.164-style match key.
+- A contact needs an email, or a first name plus a phone (CRM decision 7).
+  The database enforces the same rule (ck_contacts_identity).
+- One contact per normalized email per organization, archived ones included,
+  so an archived person is restored rather than created twice. A clash is a
+  409 that names the existing contact.
+- Creating takes the same per-organization lock as imports, so a manual
+  create and an import carrying the same email can't race.
+
+Contacts and leads stay independent records (decision 1): editing a contact
+never changes a lead.
+"""
+
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from sqlalchemy import Select, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
+from app.models.crm.models import Company, Contact, Lead
+from app.models.enums import AuditActionEnum
+from app.models.identity.models import User
+from app.repositories.audit_log_repository import AuditLogRepository
+from app.schemas.contacts import ContactCreateRequest, ContactUpdateRequest
+from app.services.crm.acquisition_service import AcquisitionService
+from app.services.crm.normalization import clean_text, is_valid_email, normalize_email, normalize_phone
+
+ContactSort = Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"]
+
+_TEXT_FIELDS = (
+    "first_name", "last_name", "phone", "job_title", "department", "linkedin_url",
+    "twitter_handle", "country", "timezone",
+)
+
+
+class ContactService:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+        self.audit_log = AuditLogRepository(db)
+
+    # ─── Read ───────────────────────────────────────────────────────────────
+
+    async def get(self, contact_id: uuid.UUID, organization_id: uuid.UUID) -> Contact:
+        contact = await self.db.scalar(
+            select(Contact)
+            .options(selectinload(Contact.company))
+            .where(
+                Contact.id == contact_id,
+                Contact.organization_id == organization_id,
+                Contact.deleted_at.is_(None),
+            )
+        )
+        if contact is None:
+            raise NotFoundError("Contact not found.")
+        return contact
+
+    async def list_contacts(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        search: str | None = None,
+        lifecycle_status: list[str] | None = None,
+        company_id: uuid.UUID | None = None,
+        owner_id: uuid.UUID | None = None,
+        source: list[str] | None = None,
+        archived: bool = False,
+        sort_by: ContactSort = "created_at",
+        sort_desc: bool = True,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[Contact], int]:
+        query: Select = select(Contact).where(
+            Contact.organization_id == organization_id, Contact.deleted_at.is_(None)
+        )
+        query = query.where(Contact.archived_at.is_not(None) if archived else Contact.archived_at.is_(None))
+        if search := clean_text(search):
+            pattern = f"%{search.lower()}%"
+            company_match = select(Company.id).where(
+                Company.organization_id == organization_id, func.lower(Company.name).like(pattern)
+            )
+            query = query.where(
+                or_(
+                    func.lower(func.concat_ws(" ", Contact.first_name, Contact.last_name)).like(pattern),
+                    Contact.email_normalized.like(pattern),
+                    Contact.phone.like(f"%{search}%"),
+                    func.lower(Contact.job_title).like(pattern),
+                    Contact.company_id.in_(company_match),
+                )
+            )
+        if lifecycle_status:
+            query = query.where(Contact.lifecycle_status.in_(lifecycle_status))
+        if company_id is not None:
+            query = query.where(Contact.company_id == company_id)
+        if owner_id is not None:
+            query = query.where(Contact.owner_id == owner_id)
+        if source:
+            query = query.where(Contact.source.in_(source))
+
+        total = await self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
+        column = getattr(Contact, sort_by)
+        order = column.desc().nulls_last() if sort_desc else column.asc().nulls_last()
+        rows = await self.db.scalars(
+            query.options(selectinload(Contact.company))
+            .order_by(order, Contact.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        return list(rows), total
+
+    async def lead_counts(self, contact_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+        if not contact_ids:
+            return {}
+        rows = await self.db.execute(
+            select(Lead.contact_id, func.count())
+            .where(Lead.contact_id.in_(contact_ids), Lead.deleted_at.is_(None))
+            .group_by(Lead.contact_id)
+        )
+        return {contact_id: count for contact_id, count in rows.all()}
+
+    async def owners(self, contacts: list[Contact]) -> dict[uuid.UUID, User]:
+        owner_ids = {c.owner_id for c in contacts if c.owner_id}
+        if not owner_ids:
+            return {}
+        users = await self.db.scalars(select(User).where(User.id.in_(owner_ids)))
+        return {user.id: user for user in users}
+
+    # ─── Write ──────────────────────────────────────────────────────────────
+
+    async def create(self, *, organization_id: uuid.UUID, payload: ContactCreateRequest, actor: User) -> Contact:
+        values = await self._clean(organization_id, payload.model_dump())
+        self._check_identity(values)
+        if values.get("email_normalized"):
+            # Same lock as imports: a manual create can't race an import of the same email.
+            await AcquisitionService(self.db).lock_organization(organization_id)
+            await self._ensure_email_free(organization_id, values["email_normalized"])
+        contact = Contact(
+            organization_id=organization_id,
+            status="active",
+            source="manual",
+            created_by=actor.id,
+            updated_by=actor.id,
+            **values,
+        )
+        self.db.add(contact)
+        await self.db.flush()
+        await self.audit_log.record(
+            organization_id=organization_id, actor_id=actor.id, actor_email=actor.email,
+            action=AuditActionEnum.CREATE, resource_type="contact", resource_id=contact.id,
+        )
+        await self.db.commit()
+        return await self.get(contact.id, organization_id)
+
+    async def update(self, contact: Contact, *, payload: ContactUpdateRequest, actor: User) -> Contact:
+        sent = payload.model_dump(exclude_unset=True)
+        if "lifecycle_status" in sent and sent["lifecycle_status"] is None:
+            raise ValidationError(errors={"lifecycle_status": ["Lifecycle status can't be empty."]})
+        values = await self._clean(contact.organization_id, sent)
+        merged = {
+            "email_normalized": contact.email_normalized,
+            "first_name": contact.first_name,
+            "normalized_phone": contact.normalized_phone,
+            **values,
+        }
+        self._check_identity(merged)
+        new_email = values.get("email_normalized")
+        if "email_normalized" in values and new_email and new_email != contact.email_normalized:
+            await AcquisitionService(self.db).lock_organization(contact.organization_id)
+            await self._ensure_email_free(contact.organization_id, new_email, exclude_id=contact.id)
+
+        changes: dict[str, Any] = {}
+        for key, value in values.items():
+            if getattr(contact, key) != value:
+                if key not in ("email_normalized", "normalized_phone"):
+                    changes[key] = {"from": _jsonable(getattr(contact, key)), "to": _jsonable(value)}
+                setattr(contact, key, value)
+        if changes:
+            contact.updated_by = actor.id
+            await self.audit_log.record(
+                organization_id=contact.organization_id, actor_id=actor.id, actor_email=actor.email,
+                action=AuditActionEnum.UPDATE, resource_type="contact", resource_id=contact.id,
+                changes=changes,
+            )
+            await self.db.commit()
+        return await self.get(contact.id, contact.organization_id)
+
+    async def archive(self, contact: Contact, *, actor: User) -> Contact:
+        if contact.archived_at is None:
+            contact.archived_at = datetime.now(timezone.utc)
+            contact.updated_by = actor.id
+            await self.audit_log.record(
+                organization_id=contact.organization_id, actor_id=actor.id, actor_email=actor.email,
+                action=AuditActionEnum.DELETE, resource_type="contact", resource_id=contact.id,
+                changes={"archived": True},
+            )
+            await self.db.commit()
+        return await self.get(contact.id, contact.organization_id)
+
+    async def restore(self, contact: Contact, *, actor: User) -> Contact:
+        if contact.archived_at is not None:
+            contact.archived_at = None
+            contact.updated_by = actor.id
+            await self.audit_log.record(
+                organization_id=contact.organization_id, actor_id=actor.id, actor_email=actor.email,
+                action=AuditActionEnum.RESTORE, resource_type="contact", resource_id=contact.id,
+            )
+            await self.db.commit()
+        return await self.get(contact.id, contact.organization_id)
+
+    # ─── Helpers ────────────────────────────────────────────────────────────
+
+    async def _clean(self, organization_id: uuid.UUID, data: dict[str, Any]) -> dict[str, Any]:
+        """Normalize the fields present in `data`; fields absent stay absent."""
+        values: dict[str, Any] = {}
+        for key in _TEXT_FIELDS:
+            if key in data:
+                values[key] = clean_text(data[key])
+        if "phone" in values:
+            values["normalized_phone"] = normalize_phone(values["phone"])
+        if "email" in data:
+            email = normalize_email(data["email"])
+            if email is not None and not is_valid_email(email):
+                raise ValidationError(errors={"email": ["Enter a valid email address."]})
+            values["email"] = email
+            values["email_normalized"] = email
+        if "is_decision_maker" in data:
+            values["is_decision_maker"] = data["is_decision_maker"]
+        if "lifecycle_status" in data and data["lifecycle_status"] is not None:
+            values["lifecycle_status"] = data["lifecycle_status"]
+        if "company_id" in data:
+            values["company_id"] = await self._org_company(organization_id, data["company_id"])
+        if "owner_id" in data:
+            values["owner_id"] = await self._org_user(organization_id, data["owner_id"])
+        return values
+
+    @staticmethod
+    def _check_identity(values: dict[str, Any]) -> None:
+        if values.get("email_normalized"):
+            return
+        if values.get("first_name") and values.get("normalized_phone"):
+            return
+        message = "A contact needs an email, or a first name and a phone number."
+        errors = {"email": [message]}
+        if values.get("phone") and not values.get("normalized_phone"):
+            errors["phone"] = ["Enter a phone number with 7 to 15 digits."]
+        raise ValidationError(message, errors=errors)
+
+    async def _ensure_email_free(
+        self, organization_id: uuid.UUID, email: str, *, exclude_id: uuid.UUID | None = None
+    ) -> None:
+        query = select(Contact.id, Contact.archived_at).where(
+            Contact.organization_id == organization_id,
+            Contact.email_normalized == email,
+            Contact.deleted_at.is_(None),
+        )
+        if exclude_id is not None:
+            query = query.where(Contact.id != exclude_id)
+        existing = (await self.db.execute(query)).first()
+        if existing is None:
+            return
+        archived = existing.archived_at is not None
+        message = (
+            "An archived contact has this email. Restore it instead."
+            if archived else "A contact with this email already exists."
+        )
+        raise ConflictError(
+            message,
+            errors={"email": [message]},
+            meta={"existing_contact_id": str(existing.id), "existing_contact_archived": archived},
+        )
+
+    async def _org_company(self, organization_id: uuid.UUID, raw: str | None) -> uuid.UUID | None:
+        if not raw:
+            return None
+        company_id = _parse_uuid(raw, "company_id")
+        found = await self.db.scalar(
+            select(Company.id).where(
+                Company.id == company_id, Company.organization_id == organization_id,
+                Company.deleted_at.is_(None),
+            )
+        )
+        if found is None:
+            raise ValidationError(errors={"company_id": ["Company not found in this organization."]})
+        return found
+
+    async def _org_user(self, organization_id: uuid.UUID, raw: str | None) -> uuid.UUID | None:
+        if not raw:
+            return None
+        user_id = _parse_uuid(raw, "owner_id")
+        found = await self.db.scalar(
+            select(User.id).where(User.id == user_id, User.organization_id == organization_id)
+        )
+        if found is None:
+            raise ValidationError(errors={"owner_id": ["User not found in this organization."]})
+        return found
+
+
+def _parse_uuid(raw: str, field: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        raise ValidationError(errors={field: ["Not a valid id."]}) from None
+
+
+def _jsonable(value: Any) -> Any:
+    return str(value) if isinstance(value, uuid.UUID) else value

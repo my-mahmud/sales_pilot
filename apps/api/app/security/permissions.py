@@ -27,6 +27,11 @@ RESOURCE_ACTIONS: dict[str, tuple[str, ...]] = {
     "campaigns": ("create", "read", "update", "delete", "manage"),
     "leads": ("create", "read", "update", "delete", "import", "export", "bulk"),
     "companies": ("create", "read", "update", "delete", "export", "bulk"),
+    # CRM foundation (docs/crm/permissions.md). export, bulk and merge are
+    # owner/admin only (CRM decision 14); "delete" archives.
+    "contacts": ("create", "read", "update", "delete", "import", "export", "bulk", "merge"),
+    # Possible-duplicate review queue; merging also needs contacts.merge.
+    "duplicates": ("read", "resolve"),
     "notes": ("manage",),
     "attachments": ("manage",),
     # Module 12: reports were read-only (dashboard-embedded); the Reports
@@ -82,6 +87,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         # OWNER/ADMIN only, see the RESOURCE_ACTIONS comment above).
         ("campaigns", "create"), ("campaigns", "read"), ("campaigns", "update"), ("campaigns", "delete"),
         *_all("leads", "companies", "notes", "attachments", "reports"),
+        ("contacts", "create"), ("contacts", "read"), ("contacts", "update"), ("contacts", "delete"),
+        ("contacts", "import"),
+        *_all("duplicates"),
         ("analytics", "read"),
         # Managers can see AI activity/spend but not reconfigure providers,
         # agents, or prompts (OWNER/ADMIN only, via ai.manage).
@@ -102,6 +110,9 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("companies", "create"),
         ("companies", "read"),
         ("companies", "update"),
+        ("contacts", "create"),
+        ("contacts", "read"),
+        ("contacts", "update"),
         ("notes", "manage"),
         ("attachments", "manage"),
         ("campaigns", "read"),
@@ -112,6 +123,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
     RoleNameEnum.MEMBER: [
         ("leads", "read"),
         ("companies", "read"),
+        ("contacts", "read"),
         ("campaigns", "read"),
         ("reports", "read"),
         ("notifications", "manage"),
@@ -120,6 +132,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
     RoleNameEnum.VIEWER: [
         ("leads", "read"),
         ("companies", "read"),
+        ("contacts", "read"),
         ("campaigns", "read"),
         ("reports", "read"),
         ("analytics", "read"),

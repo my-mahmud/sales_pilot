@@ -173,6 +173,16 @@ celery_app.conf.update(
             "task": "billing.process_pending_events",
             "schedule": 90.0,
         },
+        # CRM Phase 1: scheduled Google Sheet lead sources. Each source has
+        # its own daily time; this only claims the ones that are due.
+        "dispatch-due-lead-sources": {
+            "task": "lead_sources.dispatch_due",
+            "schedule": 60.0,
+        },
+        "resume-stale-imports": {
+            "task": "imports.resume_stale",
+            "schedule": 60.0,
+        },
         "billing-dunning-check": {
             "task": "billing.dunning_check",
             "schedule": crontab(hour=3, minute=0),
@@ -192,5 +202,7 @@ from app.workers import email_tasks  # noqa: E402,F401
 from app.workers import email_metrics_tasks  # noqa: E402,F401
 from app.workers import email_sending_tasks  # noqa: E402,F401
 from app.workers import inbox_tasks  # noqa: E402,F401
+from app.workers import import_tasks  # noqa: E402,F401
+from app.workers import lead_source_tasks  # noqa: E402,F401
 from app.workers import meeting_tasks  # noqa: E402,F401
 from app.workers import research_tasks  # noqa: E402,F401

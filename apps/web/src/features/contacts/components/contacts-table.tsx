@@ -1,0 +1,349 @@
+"use client";
+
+import { flexRender, getCoreRowModel, useReactTable, type ColumnDef, type SortingState } from "@tanstack/react-table";
+import { formatDistanceToNow } from "date-fns";
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { DataTableColumnHeader, DataTableRowActions, DataTableToolbar } from "@/components/data-table";
+import { Avatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { StatusBadge } from "@/components/ui/status-badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Archive, ArchiveRestore, Pencil, Users } from "@/icons";
+import { CompaniesTablePagination } from "@/features/companies/components/companies-table-pagination";
+import { usePermissions } from "@/features/auth/hooks/use-permissions";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { getInitials } from "@/lib/utils";
+import { useContactMutations, useContacts } from "../hooks/use-contacts";
+import {
+  CONTACT_LIFECYCLE_CHOICES,
+  CONTACT_LIFECYCLE_LABELS,
+  CONTACT_SOURCE_LABELS,
+  type ContactResponse,
+  type ContactSortField,
+  type ContactsQuery,
+} from "../types";
+
+const LIFECYCLE_TONE: Record<string, "neutral" | "success" | "warning" | "danger" | "info" | "primary"> = {
+  new: "info",
+  active: "primary",
+  qualified: "success",
+  disqualified: "danger",
+  customer: "success",
+};
+
+const LIFECYCLE_OPTIONS: MultiSelectOption[] = CONTACT_LIFECYCLE_CHOICES.map((status) => ({
+  value: status,
+  label: CONTACT_LIFECYCLE_LABELS[status],
+}));
+
+const SOURCE_OPTIONS: MultiSelectOption[] = Object.entries(CONTACT_SOURCE_LABELS).map(([value, label]) => ({
+  value,
+  label,
+}));
+
+const SORTABLE: ContactSortField[] = ["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"];
+
+export interface ContactsTableProps {
+  onEditContact: (contact: ContactResponse) => void;
+  onCreateContact: () => void;
+}
+
+export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableProps): React.ReactElement {
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedValue(search, 350);
+  const [lifecycleFilter, setLifecycleFilter] = useState<string[]>([]);
+  const [sourceFilter, setSourceFilter] = useState<string[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [sorting, setSorting] = useState<SortingState>([{ id: "created_at", desc: true }]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+
+  const { hasPermission } = usePermissions();
+  const canUpdate = hasPermission("contacts.update");
+  const canArchive = hasPermission("contacts.delete");
+  const { archive, restore } = useContactMutations();
+
+  const sortId = sorting[0]?.id as ContactSortField | undefined;
+  const query: ContactsQuery = useMemo(
+    () => ({
+      search: debouncedSearch || undefined,
+      lifecycle_status: lifecycleFilter.length ? lifecycleFilter : undefined,
+      source: sourceFilter.length ? sourceFilter : undefined,
+      archived: showArchived || undefined,
+      sort_by: sortId && SORTABLE.includes(sortId) ? sortId : "created_at",
+      sort_desc: sorting[0]?.desc ?? true,
+      page,
+      page_size: pageSize,
+    }),
+    [debouncedSearch, lifecycleFilter, sourceFilter, showArchived, sortId, sorting, page, pageSize],
+  );
+
+  const { contacts, meta, isLoading } = useContacts(query);
+
+  const columns = useMemo<ColumnDef<ContactResponse>[]>(
+    () => [
+      {
+        id: "first_name",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Name" />,
+        cell: ({ row }) => {
+          const contact = row.original;
+          return (
+            <div className="flex items-center gap-3">
+              <Avatar size="sm" fallback={getInitials(contact.full_name || contact.email || "?")} />
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-body-sm font-medium text-foreground">
+                  {contact.full_name || "—"}
+                </span>
+                {contact.job_title && (
+                  <span className="truncate text-caption text-muted-foreground">{contact.job_title}</span>
+                )}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        id: "email",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Email" />,
+        cell: ({ row }) => (
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate text-body-sm text-foreground">{row.original.email || "—"}</span>
+            {row.original.phone && (
+              <span className="truncate text-caption text-muted-foreground">{row.original.phone}</span>
+            )}
+          </div>
+        ),
+      },
+      {
+        id: "company",
+        header: "Company",
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.company ? (
+            <Link
+              href={`/companies/${row.original.company.id}`}
+              className="text-body-sm text-foreground hover:underline"
+            >
+              {row.original.company.name}
+            </Link>
+          ) : (
+            <span className="text-body-sm text-muted-foreground">—</span>
+          ),
+      },
+      {
+        id: "lifecycle_status",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Lifecycle" />,
+        cell: ({ row }) => (
+          <StatusBadge tone={LIFECYCLE_TONE[row.original.lifecycle_status] ?? "neutral"}>
+            {CONTACT_LIFECYCLE_LABELS[row.original.lifecycle_status] ?? row.original.lifecycle_status}
+          </StatusBadge>
+        ),
+      },
+      {
+        id: "lead_count",
+        header: "Leads",
+        enableSorting: false,
+        cell: ({ row }) => <span className="text-body-sm text-foreground">{row.original.lead_count}</span>,
+      },
+      {
+        id: "source",
+        header: "Source",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <span className="text-body-sm text-muted-foreground">
+            {row.original.source ? (CONTACT_SOURCE_LABELS[row.original.source] ?? row.original.source) : "—"}
+          </span>
+        ),
+      },
+      {
+        id: "owner",
+        header: "Owner",
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.owner ? (
+            <span className="truncate text-body-sm text-foreground">{row.original.owner.full_name}</span>
+          ) : (
+            <span className="text-body-sm text-muted-foreground">Unassigned</span>
+          ),
+      },
+      {
+        id: "created_at",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Created" />,
+        cell: ({ row }) => (
+          <span className="text-body-sm text-muted-foreground">
+            {formatDistanceToNow(new Date(row.original.created_at), { addSuffix: true })}
+          </span>
+        ),
+      },
+      {
+        id: "actions",
+        header: "",
+        enableSorting: false,
+        enableHiding: false,
+        cell: ({ row }) => {
+          const contact = row.original;
+          if (!canUpdate && !canArchive) return null;
+          return (
+            <DataTableRowActions>
+              {canUpdate && (
+                <DropdownMenuItem onSelect={() => onEditContact(contact)}>
+                  <Pencil className="size-4" />
+                  Edit
+                </DropdownMenuItem>
+              )}
+              {canArchive && (
+                <DropdownMenuItem
+                  onSelect={() => (contact.archived_at ? restore.mutate(contact.id) : archive.mutate(contact.id))}
+                >
+                  {contact.archived_at ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
+                  {contact.archived_at ? "Restore" : "Archive"}
+                </DropdownMenuItem>
+              )}
+            </DataTableRowActions>
+          );
+        },
+      },
+    ],
+    [archive, restore, canUpdate, canArchive, onEditContact],
+  );
+
+  const table = useReactTable({
+    data: contacts,
+    columns,
+    state: { sorting },
+    manualPagination: true,
+    manualSorting: true,
+    manualFiltering: true,
+    pageCount: Math.max(Math.ceil(meta.total / meta.page_size), 1),
+    getRowId: (row) => row.id,
+    onSortingChange: (updater) => {
+      setSorting(updater);
+      setPage(1);
+    },
+    getCoreRowModel: getCoreRowModel(),
+  });
+
+  const visibleColumnCount = table.getVisibleFlatColumns().length;
+  const isFiltered = Boolean(debouncedSearch || lifecycleFilter.length || sourceFilter.length || showArchived);
+
+  return (
+    <div className="flex flex-col rounded-lg border border-border bg-card">
+      <DataTableToolbar
+        table={table}
+        searchValue={search}
+        onSearchChange={(value) => {
+          setSearch(value);
+          setPage(1);
+        }}
+        searchPlaceholder="Search name, email, phone, title, company..."
+        filters={
+          <>
+            <MultiSelect
+              options={LIFECYCLE_OPTIONS}
+              values={lifecycleFilter}
+              onValuesChange={(values) => {
+                setLifecycleFilter(values);
+                setPage(1);
+              }}
+              placeholder="Lifecycle"
+              className="w-40"
+            />
+            <MultiSelect
+              options={SOURCE_OPTIONS}
+              values={sourceFilter}
+              onValuesChange={(values) => {
+                setSourceFilter(values);
+                setPage(1);
+              }}
+              placeholder="Source"
+              className="w-40"
+            />
+            <Button
+              type="button"
+              variant={showArchived ? "soft" : "outline"}
+              size="sm"
+              onClick={() => {
+                setShowArchived((value) => !value);
+                setPage(1);
+              }}
+            >
+              <Archive className="size-4" />
+              Archived
+            </Button>
+          </>
+        }
+      />
+      <div className="max-h-[36rem] overflow-auto">
+        <Table>
+          <TableHeader>
+            {table.getHeaderGroups().map((headerGroup) => (
+              <TableRow key={headerGroup.id}>
+                {headerGroup.headers.map((header) => (
+                  <TableHead key={header.id}>
+                    {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
+                  </TableHead>
+                ))}
+              </TableRow>
+            ))}
+          </TableHeader>
+          <TableBody>
+            {isLoading ? (
+              Array.from({ length: 8 }).map((_, rowIndex) => (
+                <TableRow key={rowIndex}>
+                  {Array.from({ length: visibleColumnCount }).map((__, cellIndex) => (
+                    <TableCell key={cellIndex}>
+                      <Skeleton className="h-4 w-full max-w-32" />
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))
+            ) : table.getRowModel().rows.length > 0 ? (
+              table.getRowModel().rows.map((row) => (
+                <TableRow key={row.id}>
+                  {row.getVisibleCells().map((cell) => (
+                    <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
+                  ))}
+                </TableRow>
+              ))
+            ) : (
+              <TableRow>
+                <TableCell colSpan={visibleColumnCount} className="h-64">
+                  <EmptyState
+                    icon={Users}
+                    title={isFiltered ? "No contacts match" : "No contacts yet"}
+                    description={
+                      isFiltered
+                        ? "Try a different search or clear the filters."
+                        : "Contacts are created when you add leads, import a CSV or sync a sheet. You can also add one by hand."
+                    }
+                    action={
+                      !isFiltered && hasPermission("contacts.create") ? (
+                        <Button size="sm" onClick={onCreateContact}>
+                          Create contact
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+      <CompaniesTablePagination
+        meta={meta}
+        selectedCount={0}
+        onPageChange={setPage}
+        onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }}
+      />
+    </div>
+  );
+}

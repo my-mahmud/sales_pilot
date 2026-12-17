@@ -1,0 +1,21 @@
+Name,Email,Company,Job Title,Phone,Company Size,Website,Country
+Grace Liskov,grace.liskov301@navy-compilers.example.com,Navy Compilers Inc,VP Engineering,+1 555 0101,201-500,https://www.navy-compilers.example.com,US
+Alan Backus,alan.backus302@bletchley-data.example.org,Bletchley Data,Head of Sales,+1 555 0102,51-200,https://www.bletchley-data.example.org,UK
+Katherine Easley,katherine.easley303@langley-orbital.example.net,Langley Orbital,Director of Operations,,1001-5000,https://www.langley-orbital.example.net,US
+Linus Gosling,linus.gosling304@kernel-works.example.com,Kernel Works,Marketing Manager,+1 555 0104,2-10,https://www.kernel-works.example.com,FI
+Margaret Hamilton,margaret.hamilton305@apollo-guidance.example.org,Apollo Guidance Co,CEO,+1 555 0105,501-1000,https://www.apollo-guidance.example.org,US
+Dennis Cerf,dennis.cerf306@unix-labs.example.com,Unix Labs,Founder,,201-1000,https://www.unix-labs.example.com,US
+Barbara Conway,barbara.conway307@substitution.example.net,Substitution Systems,Head of Growth,+1 555 0107,11-50,https://www.substitution.example.net,US
+Ken Stroustrup,ken.stroustrup308@pascal-sons.example.com,Pascal & Sons,IT Manager,+1 555 0108,1-10,https://www.pascal-sons.example.com,CH
+Frances Johnson,frances.johnson309@packet-routing.example.org,Packet Routing GmbH,Procurement Lead,,51-200,https://www.packet-routing.example.org,DE
+Tim Berners,tim.berners310@frequency-hop.example.net,Frequency Hop Media,COO,+1 555 0110,11-50,https://www.frequency-hop.example.net,AT
+Radia Goldwasser,radia.goldwasser311@structured-loops.example.com,Structured Loops,Product Manager,+1 555 0111,"10,000+",https://www.structured-loops.example.com,NL
+Vint Rossum,vint.rossum312@typeset-press.example.org,Typeset Press,CTO,,2-10,https://www.typeset-press.example.org,US
+Hedy Hopper,hedy.hopper313@info-theory.example.net,Information Theory Partners,VP Engineering,+1 555 0113,201-500,https://www.info-theory.example.net,US
+John Thompson,john.thompson314@moonshot-robotics.example.com,Moonshot Robotics,Head of Sales,+1 555 0114,1001-5000,https://www.moonshot-robotics.example.com,JP
+Mary Keller,mary.keller315@analytical-engines.example.com,Analytical Engines Ltd,Director of Operations,,11-50,https://www.analytical-engines.example.com,UK
+Edsger Wirth,edsger.wirth316@navy-compilers.example.com,Navy Compilers Inc,Marketing Manager,+1 555 0116,201-500,https://www.navy-compilers.example.com,US
+Shafi Shaw,shafi.shaw317@bletchley-data.example.org,Bletchley Data,CEO,+1 555 0117,51-200,https://www.bletchley-data.example.org,UK
+Donald Ritchie,donald.ritchie318@langley-orbital.example.net,Langley Orbital,Founder,,1001-5000,https://www.langley-orbital.example.net,US
+Lynn Lamarr,lynn.lamarr319@kernel-works.example.com,Kernel Works,Head of Growth,+1 555 0119,2-10,https://www.kernel-works.example.com,FI
+Claude Shannon,claude.shannon320@apollo-guidance.example.org,Apollo Guidance Co,IT Manager,+1 555 0120,501-1000,https://www.apollo-guidance.example.org,US

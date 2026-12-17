@@ -7,11 +7,13 @@ from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile,
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_permission, require_plan_feature, require_plan_limit
+from app.api.v1 import lead_sources as lead_sources_api
 from app.database.session import get_db
 from app.exceptions.errors import NotFoundError, ValidationError
 from app.models.enums import EmailTemplateTypeEnum, EmailToneEnum
 from app.models.identity.models import Organization, User
 from app.services.billing.entitlement_service import EntitlementService
+from app.services.crm.csv_import_service import CsvImportService
 from app.repositories.activity_repository import ActivityRepository
 from app.repositories.campaign_lead_repository import CampaignLeadRepository
 from app.repositories.conversation_repository import ConversationRepository
@@ -22,6 +24,7 @@ from app.schemas.ai_serializers import serialize_job
 from app.schemas.campaign_serializers import serialize_campaign_lead
 from app.schemas.campaigns import CampaignLeadResponse
 from app.schemas.common import ApiResponse
+from app.schemas.lead_sources import ImportJobResponse, serialize_import_job
 from app.schemas.inbox import ConversationListItemResponse
 from app.schemas.inbox_serializers import serialize_conversation_list_item
 from app.schemas.meeting_serializers import serialize_meeting
@@ -195,15 +198,19 @@ async def list_tags(
 
 
 @router.post(
-    "/import", response_model=ApiResponse[ImportPreviewResponse | ImportResultResponse]
+    "/import", response_model=ApiResponse[ImportPreviewResponse | ImportResultResponse | ImportJobResponse]
 )
 async def import_leads(
+    response: Response,
     file: UploadFile = File(...),
-    mode: Literal["preview", "commit"] = Form(...),
+    mode: Literal["preview", "commit", "queue"] = Form(...),
     mapping: str | None = Form(default=None),
     user: User = Depends(require_permission("leads", "import")),
     db: AsyncSession = Depends(get_db),
-) -> ApiResponse[ImportPreviewResponse | ImportResultResponse]:
+) -> ApiResponse[ImportPreviewResponse | ImportResultResponse | ImportJobResponse]:
+    """`preview` reads the file. `commit` imports it inside the request (kept
+    for existing clients). `queue` stores it and imports it in the background:
+    202 with the import job, whose progress is at GET /imports/{id}."""
     service = LeadImportExportService(db)
     if mode == "preview":
         preview = await service.preview(file)
@@ -220,6 +227,18 @@ async def import_leads(
         raise ValidationError(
             "Mapping must be valid JSON.", errors={"mapping": ["Invalid JSON."]}
         ) from exc
+
+    if mode == "queue":
+        job = await CsvImportService(db).queue(
+            organization_id=user.organization_id,
+            file_name=file.filename,
+            raw=await file.read(),
+            mapping=parsed_mapping,
+            actor=user,
+        )
+        lead_sources_api._dispatch_import(job.id)
+        response.status_code = status.HTTP_202_ACCEPTED
+        return ApiResponse(data=serialize_import_job(job), message=f"Importing {job.total_rows} rows in the background.")
 
     # Batch size isn't known statically (it depends on the uploaded file), so
     # this can't be a route-level `Depends(require_plan_limit(...))` — resolve

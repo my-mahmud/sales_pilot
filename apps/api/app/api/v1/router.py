@@ -8,6 +8,7 @@ from app.api.v1 import (
     book,
     campaigns,
     companies,
+    contacts,
     dashboard,
     email_sender_settings,
     email_templates,
@@ -15,6 +16,7 @@ from app.api.v1 import (
     health,
     inbox,
     integrations,
+    lead_sources,
     leads,
     meetings,
     notifications,
@@ -29,7 +31,9 @@ router = APIRouter()
 router.include_router(auth.router)
 router.include_router(organizations.router)
 router.include_router(leads.router)
+router.include_router(lead_sources.router)
 router.include_router(companies.router)
+router.include_router(contacts.router)
 router.include_router(ai.router)
 router.include_router(email_templates.router)
 router.include_router(emails.router)

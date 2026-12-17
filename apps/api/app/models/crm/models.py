@@ -30,11 +30,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 
 from sqlalchemy import (
-    Boolean, DateTime, Float, ForeignKey, Index, Integer,
-    String, Text, UniqueConstraint, func,
+    Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer,
+    String, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.models.base import Base, BaseModel
 from app.models.enums import ActivityTypeEnum, CompanySizeEnum, CompanyStatusEnum, LeadStatusEnum
@@ -209,14 +209,28 @@ class Contact(BaseModel):
         UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"),
         nullable=True, index=True
     )
-    first_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    last_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    # Names are optional: an ingested row only has to carry an email (CRM
+    # Phase 1 decision), so a contact can be created from email alone.
+    first_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    last_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Optional since the Contacts module: a contact needs an email, or a
+    # first name plus a phone (CRM decision 7, ck_contacts_identity below).
+    email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    email_normalized: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True,
+        comment="lower(trim(email)) — the duplicate-match key (see services/crm/normalization.py)"
+    )
     email_valid: Mapped[Optional[bool]] = mapped_column(
         Boolean, nullable=True,
         comment="Result of email validation check (None = not yet checked)"
     )
     phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    normalized_phone: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="E.164-style match key from services/crm/normalization.py"
+    )
+    owner_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     job_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
     department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     linkedin_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
@@ -228,6 +242,23 @@ class Contact(BaseModel):
         String(20), default="active", nullable=False,
         comment="Simple active/inactive flag for the Company > Employees display; full contact lifecycle management belongs to the future Contacts module"
     )
+    # CRM lifecycle (docs/crm/target-erd.md). Kept separate from `status`
+    # above and from every lead/verification/enrichment state.
+    lifecycle_status: Mapped[str] = mapped_column(
+        String(20), default="new", server_default="new", nullable=False,
+        comment="new, active, qualified, disqualified, customer, archived"
+    )
+    source: Mapped[Optional[str]] = mapped_column(
+        String(50), nullable=True, comment="manual, csv_import, google_sheet, api, lead_backfill"
+    )
+    source_ref: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, comment="Id in the source, e.g. lead source id or lead id"
+    )
+    import_job_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("import_jobs.id", ondelete="SET NULL"),
+        nullable=True, index=True
+    )
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     metadata_: Mapped[Optional[dict]] = mapped_column("metadata", JSONB, nullable=True)
 
     # Relationships
@@ -235,13 +266,39 @@ class Contact(BaseModel):
     leads: Mapped[List["Lead"]] = relationship("Lead", back_populates="contact")
 
     __table_args__ = (
-        UniqueConstraint("organization_id", "email", name="uq_contact_org_email"),
+        # One live contact per normalized email per organization. Partial so a
+        # soft-deleted contact never blocks re-creating the same person.
+        Index(
+            "uq_contacts_org_email_norm", "organization_id", "email_normalized",
+            unique=True, postgresql_where=text("deleted_at IS NULL"),
+        ),
         Index("ix_contacts_org_company", "organization_id", "company_id"),
+        CheckConstraint(
+            "email_normalized IS NOT NULL OR (first_name IS NOT NULL AND normalized_phone IS NOT NULL)",
+            name="ck_contacts_identity",
+        ),
     )
+
+    # Keep the match keys in step with the values, whichever code sets them.
+    # (Bulk inserts that bypass the ORM, like the ingestion pipeline's
+    # ON CONFLICT insert, set the keys themselves.)
+    @validates("email")
+    def _sync_email_normalized(self, _key: str, value: Optional[str]) -> Optional[str]:
+        from app.services.crm.normalization import normalize_email
+
+        self.email_normalized = normalize_email(value)
+        return value
+
+    @validates("phone")
+    def _sync_normalized_phone(self, _key: str, value: Optional[str]) -> Optional[str]:
+        from app.services.crm.normalization import normalize_phone
+
+        self.normalized_phone = normalize_phone(value)
+        return value
 
     @property
     def full_name(self) -> str:
-        return f"{self.first_name} {self.last_name}"
+        return " ".join(part for part in (self.first_name, self.last_name) if part) or self.email or ""
 
 
 class Lead(BaseModel):
@@ -383,6 +440,8 @@ class Lead(BaseModel):
         Index("ix_leads_created_at", "created_at"),
         Index("ix_leads_org_archived", "organization_id", "is_archived"),
         Index("ix_leads_org_favorite", "organization_id", "is_favorite"),
+        # Duplicate check on every ingested row: `lower(email)` per org.
+        Index("ix_leads_org_lower_email", "organization_id", text("lower(email)")),
     )
 
     @property
