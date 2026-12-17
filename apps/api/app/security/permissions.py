@@ -36,6 +36,11 @@ RESOURCE_ACTIONS: dict[str, tuple[str, ...]] = {
     # verify a selection (owner/admin only, decision 14); manage = providers,
     # API keys, default pipeline, quotas and forced re-checks.
     "verification": ("run", "bulk", "manage"),
+    # Enrichment + ICP scoring (CRM Phase 3). run = enrich/score one record or a
+    # selection's estimate; bulk = bulk jobs; icp.read = see profiles/scores;
+    # icp.manage = edit profiles, scoring settings, Jev key, rescore all.
+    "enrichment": ("run", "bulk"),
+    "icp": ("read", "manage"),
     "notes": ("manage",),
     "attachments": ("manage",),
     # Module 12: reports were read-only (dashboard-embedded); the Reports
@@ -95,6 +100,8 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("contacts", "import"),
         *_all("duplicates"),
         ("verification", "run"),
+        ("enrichment", "run"), ("enrichment", "bulk"),
+        ("icp", "read"),
         ("analytics", "read"),
         # Managers can see AI activity/spend but not reconfigure providers,
         # agents, or prompts (OWNER/ADMIN only, via ai.manage).
@@ -119,6 +126,8 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("contacts", "read"),
         ("contacts", "update"),
         ("verification", "run"),
+        ("enrichment", "run"),
+        ("icp", "read"),
         ("notes", "manage"),
         ("attachments", "manage"),
         ("campaigns", "read"),

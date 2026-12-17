@@ -17,6 +17,7 @@ class _ContactFields(BaseModel):
     phone: str | None = Field(default=None, max_length=50)
     job_title: str | None = Field(default=None, max_length=255)
     department: str | None = Field(default=None, max_length=100)
+    seniority: Literal["owner", "c_level", "vp", "head", "director", "manager", "senior", "entry", "intern"] | None = None
     linkedin_url: str | None = Field(default=None, max_length=512)
     twitter_handle: str | None = Field(default=None, max_length=100)
     country: str | None = Field(default=None, max_length=100)
@@ -58,6 +59,12 @@ class ContactResponse(BaseModel):
     email_verified_by: str | None = None
     phone: str | None
     job_title: str | None
+    seniority: str | None = None
+    icp_score: float | None = None
+    icp_band: str | None = None
+    icp_profile_id: str | None = None
+    enrichment_status: str | None = None
+    enriched_at: datetime | None = None
     department: str | None
     linkedin_url: str | None
     twitter_handle: str | None
@@ -90,6 +97,12 @@ def serialize_contact(contact: Contact, *, lead_count: int = 0, owner=None) -> C
         phone=contact.phone,
         job_title=contact.job_title,
         department=contact.department,
+        seniority=contact.seniority,
+        icp_score=contact.icp_score,
+        icp_band=contact.icp_band,
+        icp_profile_id=str(contact.icp_profile_id) if contact.icp_profile_id else None,
+        enrichment_status=contact.enrichment_status,
+        enriched_at=contact.enriched_at,
         linkedin_url=contact.linkedin_url,
         twitter_handle=contact.twitter_handle,
         country=contact.country,

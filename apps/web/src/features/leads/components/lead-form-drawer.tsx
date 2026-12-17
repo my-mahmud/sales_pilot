@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TagInput } from "@/components/ui/tag-input";
 import { Textarea } from "@/components/ui/textarea";
+import { SENIORITY_LABELS } from "@/features/icp/types";
 import { applyServerErrors } from "@/lib/api/apply-server-errors";
 import { getInitials } from "@/lib/utils";
 import { useCreateLead, useUpdateLead } from "../hooks/use-lead-mutations";
@@ -53,6 +54,7 @@ function toFormValues(lead?: LeadResponse): LeadFormValues {
     email: lead?.email ?? "",
     phone: lead?.phone ?? "",
     job_title: lead?.job_title ?? "",
+    seniority: lead?.seniority ?? "",
     company_name: lead?.company_name ?? "",
     website: lead?.website ?? "",
     industry: lead?.industry ?? "",
@@ -108,6 +110,7 @@ export function LeadFormDrawer({ open, onOpenChange, lead }: LeadFormDrawerProps
       email: values.email || undefined,
       phone: values.phone || undefined,
       job_title: values.job_title || undefined,
+      seniority: values.seniority || null,
       company_name: values.company_name || undefined,
       website: values.website || undefined,
       industry: values.industry || undefined,
@@ -229,6 +232,31 @@ export function LeadFormDrawer({ open, onOpenChange, lead }: LeadFormDrawerProps
                     <FormControl>
                       <Input {...field} />
                     </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="seniority"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Seniority</FormLabel>
+                    <Select value={field.value || "auto"} onValueChange={(v) => field.onChange(v === "auto" ? "" : v)}>
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        <SelectItem value="auto">Work out from the job title</SelectItem>
+                        {Object.entries(SENIORITY_LABELS).map(([value, label]) => (
+                          <SelectItem key={value} value={value}>
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                     <FormMessage />
                   </FormItem>
                 )}

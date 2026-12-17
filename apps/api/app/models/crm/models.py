@@ -158,6 +158,8 @@ class Company(BaseModel):
         ARRAY(String), nullable=True,
         comment="Tech stack inferred from research (e.g. ['Salesforce', 'AWS'])"
     )
+    enrichment_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    enriched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     metadata_: Mapped[Optional[dict]] = mapped_column("metadata", JSONB, nullable=True)
 
     # Relationships
@@ -234,6 +236,20 @@ class Contact(BaseModel):
     email_verified_by: Mapped[Optional[str]] = mapped_column(
         String(30), nullable=True, comment="Provider whose result set the verdict"
     )
+    # CRM Phase 3: derived seniority, primary ICP score (cached from icp_scores),
+    # enrichment state. See app/models/crm/icp.py.
+    seniority: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="Derived from job title: owner, c_level, vp, head, director, manager, senior, entry, intern"
+    )
+    icp_score: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, comment="Primary ICP score 0-100 (default ICP, else best)"
+    )
+    icp_band: Mapped[Optional[str]] = mapped_column(String(2), nullable=True)
+    icp_profile_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    enrichment_status: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="pending, queued, processing, completed, partial, failed"
+    )
+    enriched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     normalized_phone: Mapped[Optional[str]] = mapped_column(
         String(20), nullable=True, comment="E.164-style match key from services/crm/normalization.py"
@@ -284,6 +300,7 @@ class Contact(BaseModel):
         ),
         Index("ix_contacts_org_company", "organization_id", "company_id"),
         Index("ix_contacts_org_verification", "organization_id", "email_verification_status"),
+        Index("ix_contacts_org_icp_score", "organization_id", "icp_score"),
         CheckConstraint(
             "email_normalized IS NOT NULL OR (first_name IS NOT NULL AND normalized_phone IS NOT NULL)",
             name="ck_contacts_identity",
@@ -368,6 +385,21 @@ class Lead(BaseModel):
     email_verification_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     email_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     email_verified_by: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    # CRM Phase 3: derived seniority, primary ICP score (cached from icp_scores),
+    # enrichment state. See app/models/crm/icp.py.
+    seniority: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="Derived from job title: owner, c_level, vp, head, director, manager, senior, entry, intern"
+    )
+    department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    icp_score: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, comment="Primary ICP score 0-100 (default ICP, else best)"
+    )
+    icp_band: Mapped[Optional[str]] = mapped_column(String(2), nullable=True)
+    icp_profile_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
+    enrichment_status: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="pending, queued, processing, completed, partial, failed"
+    )
+    enriched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     company_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     job_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     website: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
@@ -456,6 +488,7 @@ class Lead(BaseModel):
         Index("ix_leads_org_archived", "organization_id", "is_archived"),
         Index("ix_leads_org_favorite", "organization_id", "is_favorite"),
         Index("ix_leads_org_verification", "organization_id", "email_verification_status"),
+        Index("ix_leads_org_icp_score", "organization_id", "icp_score"),
         # Duplicate check on every ingested row: `lower(email)` per org.
         Index("ix_leads_org_lower_email", "organization_id", text("lower(email)")),
     )

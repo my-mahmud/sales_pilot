@@ -36,7 +36,7 @@
 | LLM providers | `services/ai/llm_client.py` (OpenAI, Anthropic, Groq, Google, Ollama) | Fallback decision model goes through it. Jev does **not** (it does not generate text; see 6.4). |
 | Prompts | `prompt_service.py` (versioned, Jinja) | New system template `icp_criterion_decision` for the LLM fallback. |
 | Cost tracking | `cost_tracking_callback.py`, `pricing.py`, `ai_jobs.cost_usd` | LLM fallback cost is tracked as today. Jev calls are recorded in the new decision log (7) with their own price row. |
-| Encrypted org credentials | `Integration` rows via `ai_settings_service.py` | Jev API key stored the same way, env fallback `JEV_API_KEY`. |
+| Encrypted org credentials | Fernet via `security/crypto.py` | Jev API key stored encrypted on `icp_settings.jev_api_key_encrypted`, env fallback `JEV_API_KEY`. |
 | Resumable bulk jobs | Phase 2 `email_verification_jobs` / runner, `import_jobs` | Copy the pattern: claimed with heartbeat, resumable, each step committed, counters updated in the same transaction. |
 | Score columns | `Lead.icp_match_score` (0.0-1.0, unused today), `lead_scores` (append-only, unused today) | `icp_match_score` mirrors the lead's primary ICP score / 100. One `lead_scores` row is appended per lead scoring for history. |
 | Manual score | `Lead.lead_score` (manual 0-100, used by filters, campaign enrollment, import/export) | **Not touched.** ICP score is a separate field; campaigns can filter on it later. |
@@ -307,8 +307,8 @@ profile).
 Permissions (seeded like Phase 2): `enrichment.run|bulk`, `icp.read|manage`. Owner/admin:
 all; manager: run, bulk, read; sales: run, read.
 
-Jev credentials: `PUT /ai/settings` gains a Jev key (encrypted `Integration`), with
-`JEV_API_KEY` / `JEV_BASE_URL` env fallback.
+Jev credentials: `PUT /icp/settings` takes `jev_api_key` (encrypted on `icp_settings`; `""` clears it),
+`POST /icp/settings/test-jev` checks it, with `JEV_API_KEY` / `JEV_BASE_URL` env fallback.
 
 ## 9. UI architecture
 
@@ -320,8 +320,8 @@ Jev credentials: `PUT /ai/settings` gains a Jev key (encrypted `Integration`), w
 | Lead detail | **ICP fit** card (score per profile, breakdown) and **Enrichment** card (fields with source labels, research summary, sources) |
 | Contacts table / detail | Same as leads |
 | Company detail | Enrichment card (company fields + research) |
-| Settings → ICP profiles (new) | List and editor |
-| Settings → AI (existing) | Decision model order, Jev key + test connection, `icp_scoring` agent model |
+| Settings → ICP & scoring (new) | Profile list and editor with preview; decision model order, Jev key + test connection, budget, usage |
+| Settings → AI (existing) | `icp_scoring` agent model (the LLM fallback) |
 | Enrichment → Conflicts (new page) | Review list |
 
 ### 9.2 Enrich & score dialog

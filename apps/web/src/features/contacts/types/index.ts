@@ -37,6 +37,12 @@ export interface ContactResponse {
   phone: string | null;
   job_title: string | null;
   department: string | null;
+  seniority: string | null;
+  icp_score: number | null;
+  icp_band: string | null;
+  icp_profile_id: string | null;
+  enrichment_status: string | null;
+  enriched_at: string | null;
   linkedin_url: string | null;
   twitter_handle: string | null;
   country: string | null;
@@ -61,6 +67,7 @@ export interface ContactPayload {
   phone?: string | null;
   job_title?: string | null;
   department?: string | null;
+  seniority?: string | null;
   linkedin_url?: string | null;
   country?: string | null;
   is_decision_maker?: boolean | null;
@@ -69,7 +76,7 @@ export interface ContactPayload {
   lifecycle_status?: ContactLifecycleStatus;
 }
 
-export type ContactSortField = "created_at" | "updated_at" | "first_name" | "last_name" | "email" | "lifecycle_status";
+export type ContactSortField = "created_at" | "updated_at" | "first_name" | "last_name" | "email" | "lifecycle_status" | "icp_score";
 
 export interface ContactsQuery {
   search?: string;
@@ -78,6 +85,11 @@ export interface ContactsQuery {
   company_id?: string;
   /** valid, invalid, risky, catch_all, unknown, error, unverified */
   verification_status?: string[];
+  icp_profile_id?: string;
+  icp_band?: string[];
+  seniority?: string[];
+  department?: string[];
+  enrichment_status?: string[];
   archived?: boolean;
   sort_by?: ContactSortField;
   sort_desc?: boolean;

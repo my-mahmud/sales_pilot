@@ -19,6 +19,7 @@ export const leadFormSchema = z.object({
   email: optionalEmail,
   phone: z.string().trim().max(50).optional().or(z.literal("")),
   job_title: z.string().trim().max(255).optional().or(z.literal("")),
+  seniority: z.string().optional().or(z.literal("")),
   company_name: z.string().trim().max(255).optional().or(z.literal("")),
   website: optionalUrl,
   industry: z.string().trim().max(100).optional().or(z.literal("")),

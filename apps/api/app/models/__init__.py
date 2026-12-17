@@ -25,6 +25,10 @@ from app.models.crm.verification import (  # noqa: F401
     EmailVerificationSettings, EmailVerificationProviderConfig, EmailVerificationJob,
     EmailVerificationRun, EmailVerificationResult,
 )
+from app.models.crm.icp import (  # noqa: F401
+    IcpSettings, IcpProfile, IcpScore, IcpDecision, EnrichmentJob, EnrichmentJobItem,
+    EnrichmentResult, ResearchSource, FieldConflict,
+)
 from app.models.campaigns.models import (  # noqa: F401
     Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
 )

@@ -146,6 +146,16 @@ class Settings(BaseSettings):
     verification_execute_eagerly: bool = False
     verification_bulk_max_emails: int = 10_000
 
+    # ─── Enrichment + ICP scoring (CRM Phase 3) ───────────────────────────────
+    # Jev (TypeSafe System One) platform fallback; a key saved in Settings → ICP
+    # scoring (encrypted per organization) takes precedence.
+    jev_api_key: str | None = None
+    jev_base_url: str = "https://api.typesafe.ai"
+    # Tests / no-worker local runs: run enrichment/scoring jobs inside the API process.
+    enrichment_execute_eagerly: bool = False
+    enrichment_bulk_max_records: int = 5_000
+    icp_rescore_debounce_seconds: int = 30
+
     # ─── File uploads (organization/company logos, lead/company attachments) ──
     # "local" writes to `upload_dir` (must be a Docker volume, not
     # container-ephemeral storage, to survive rebuilds) and serves it back via

@@ -43,7 +43,7 @@ services:
       - watchfiles
       - --filter
       - python
-      - celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery --concurrency=4
+      - celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,celery --concurrency=4
       - app
 
   beat:

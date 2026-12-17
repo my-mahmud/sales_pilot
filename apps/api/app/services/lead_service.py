@@ -11,6 +11,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.enrichment.provenance import record_manual_edit
+from app.services.icp.triggers import apply_title_rules, records_changed
 from app.core.utils import json_safe as _json_safe
 from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
 from app.models.crm.models import Lead
@@ -80,6 +82,15 @@ class LeadService:
         lead = await self.leads.create(
             organization_id=organization_id, created_by=actor.id, contact_id=contact_id, **fields
         )
+        # Seniority/department a person picked on create win over the title rules.
+        picked = {f for f in ("seniority", "department") if getattr(lead, f, None)}
+        apply_title_rules(lead, {"job_title"} | picked)
+        if picked:
+            await self.db.flush()
+            await record_manual_edit(
+                self.db, organization_id=lead.organization_id, record_type="lead", record_id=lead.id,
+                values={f: getattr(lead, f) for f in picked}, actor_id=actor.id,
+            )
 
         if payload.tags:
             tag_rows = await self.tags.get_or_create_many(organization_id, payload.tags)
@@ -96,6 +107,7 @@ class LeadService:
         )
         await self.db.commit()
         await self.db.refresh(lead)
+        await records_changed(self.db, organization_id, "lead", [lead.id], {"company_id"})
         return await self.leads.get_by_id(lead.id, organization_id)  # type: ignore[return-value]
 
     async def update(self, lead: Lead, *, payload: LeadUpdateRequest, actor: User) -> Lead:
@@ -108,6 +120,12 @@ class LeadService:
 
         before = {field: getattr(lead, field) for field in changes}
         lead = await self.leads.update(lead, changes, updated_by=actor.id)
+        changed_fields = {f for f in changes if before.get(f) != changes[f]}
+        apply_title_rules(lead, changed_fields)
+        await record_manual_edit(
+            self.db, organization_id=lead.organization_id, record_type="lead", record_id=lead.id,
+            values={f: changes[f] for f in changed_fields}, actor_id=actor.id,
+        )
 
         await self._log_field_changes(lead, before, changes, actor)
 
@@ -126,6 +144,7 @@ class LeadService:
             changes={"before": _json_safe(before), "after": _json_safe(changes)},
         )
         await self.db.commit()
+        await records_changed(self.db, lead.organization_id, "lead", [lead.id], changed_fields)
         return await self.leads.get_by_id(lead.id, lead.organization_id)  # type: ignore[return-value]
 
     async def _log_field_changes(

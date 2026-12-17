@@ -25,6 +25,9 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.repositories.icp_filters import icp_conditions
+from app.services.enrichment.provenance import record_manual_edit
+from app.services.icp.triggers import apply_title_rules, records_changed
 from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
 from app.models.crm.models import Company, Contact, Lead
 from app.models.enums import AuditActionEnum
@@ -34,11 +37,11 @@ from app.schemas.contacts import ContactCreateRequest, ContactUpdateRequest
 from app.services.crm.acquisition_service import AcquisitionService
 from app.services.crm.normalization import clean_text, is_valid_email, normalize_email, normalize_phone
 
-ContactSort = Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"]
+ContactSort = Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status", "icp_score"]
 
 _TEXT_FIELDS = (
     "first_name", "last_name", "phone", "job_title", "department", "linkedin_url",
-    "twitter_handle", "country", "timezone",
+    "twitter_handle", "country", "timezone", "seniority",
 )
 
 
@@ -73,6 +76,13 @@ class ContactService:
         owner_id: uuid.UUID | None = None,
         source: list[str] | None = None,
         verification_status: list[str] | None = None,
+        icp_profile_id: uuid.UUID | None = None,
+        icp_score_min: float | None = None,
+        icp_score_max: float | None = None,
+        icp_band: list[str] | None = None,
+        seniority: list[str] | None = None,
+        department: list[str] | None = None,
+        enrichment_status: list[str] | None = None,
         archived: bool = False,
         sort_by: ContactSort = "created_at",
         sort_desc: bool = True,
@@ -112,6 +122,11 @@ class ContactService:
             if "unverified" in verification_status:
                 verification_conditions.append(Contact.email_verification_status.is_(None))
             query = query.where(or_(*verification_conditions))
+        for condition in icp_conditions(
+            Contact, "contact", icp_profile_id=icp_profile_id, score_min=icp_score_min, score_max=icp_score_max,
+            bands=icp_band, seniority=seniority, department=department, enrichment_status=enrichment_status,
+        ):
+            query = query.where(condition)
 
         total = await self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
         column = getattr(Contact, sort_by)
@@ -158,6 +173,15 @@ class ContactService:
             updated_by=actor.id,
             **values,
         )
+        # Seniority/department a person picked on create win over the title rules.
+        picked = {f for f in ("seniority", "department") if getattr(contact, f, None)}
+        apply_title_rules(contact, {"job_title"} | picked)
+        if picked:
+            await self.db.flush()
+            await record_manual_edit(
+                self.db, organization_id=contact.organization_id, record_type="contact", record_id=contact.id,
+                values={f: getattr(contact, f) for f in picked}, actor_id=actor.id,
+            )
         self.db.add(contact)
         await self.db.flush()
         await self.audit_log.record(
@@ -165,6 +189,7 @@ class ContactService:
             action=AuditActionEnum.CREATE, resource_type="contact", resource_id=contact.id,
         )
         await self.db.commit()
+        await records_changed(self.db, organization_id, "contact", [contact.id], {"company_id"})
         return await self.get(contact.id, organization_id)
 
     async def update(self, contact: Contact, *, payload: ContactUpdateRequest, actor: User) -> Contact:
@@ -192,12 +217,18 @@ class ContactService:
                 setattr(contact, key, value)
         if changes:
             contact.updated_by = actor.id
+            apply_title_rules(contact, set(changes))
+            await record_manual_edit(
+                self.db, organization_id=contact.organization_id, record_type="contact", record_id=contact.id,
+                values={k: getattr(contact, k) for k in changes}, actor_id=actor.id,
+            )
             await self.audit_log.record(
                 organization_id=contact.organization_id, actor_id=actor.id, actor_email=actor.email,
                 action=AuditActionEnum.UPDATE, resource_type="contact", resource_id=contact.id,
                 changes=changes,
             )
             await self.db.commit()
+            await records_changed(self.db, contact.organization_id, "contact", [contact.id], set(changes))
         return await self.get(contact.id, contact.organization_id)
 
     async def archive(self, contact: Contact, *, actor: User) -> Contact:

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog, useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -27,11 +28,15 @@ import {
   Sparkles,
   Star,
   Tag as TagIcon,
+  Target,
   Trash2,
   UserCog,
 } from "@/icons";
 import { AddToCampaignDialog } from "@/features/campaigns/components/add-to-campaign-dialog";
 import { usePermissions } from "@/features/auth/hooks/use-permissions";
+import { EnrichDialog } from "@/features/icp/components/enrich-dialog";
+import { useIcpProfiles } from "@/features/icp/hooks/use-icp";
+import { SENIORITY_LABELS } from "@/features/icp/types";
 import { VerifyEmailDialog } from "@/features/verification/components/verify-email-dialog";
 import { STATUS_LABELS } from "@/features/verification/types";
 import { useOrganizationMembers } from "@/features/organizations/hooks/use-organization-members";
@@ -59,6 +64,19 @@ const VERIFICATION_OPTIONS: MultiSelectOption[] = (
   ["valid", "invalid", "risky", "catch_all", "unknown", "error", "unverified"] as const
 ).map((status) => ({ value: status, label: STATUS_LABELS[status] }));
 
+const BAND_OPTIONS: MultiSelectOption[] = [
+  { value: "A", label: "Band A" },
+  { value: "B", label: "Band B" },
+  { value: "C", label: "Band C" },
+  { value: "D", label: "Band D" },
+  { value: "none", label: "Not scored" },
+];
+
+const SENIORITY_OPTIONS: MultiSelectOption[] = [
+  ...Object.entries(SENIORITY_LABELS).map(([value, label]) => ({ value, label })),
+  { value: "unknown", label: "Unknown" },
+];
+
 export interface LeadsTableProps {
   onEditLead: (lead: LeadResponse) => void;
   onCreateLead: () => void;
@@ -71,9 +89,16 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
   const [statusFilter, setStatusFilter] = useState<string[]>([]);
   const [verificationFilter, setVerificationFilter] = useState<string[]>([]);
   const [verifyLeadIds, setVerifyLeadIds] = useState<string[] | null>(null);
+  const [bandFilter, setBandFilter] = useState<string[]>([]);
+  const [seniorityFilter, setSeniorityFilter] = useState<string[]>([]);
+  const [icpProfileFilter, setIcpProfileFilter] = useState<string>("");
+  const [enrich, setEnrich] = useState<{ ids: string[]; mode: "enrich" | "score" } | null>(null);
   const { hasPermission } = usePermissions();
   const canVerify = hasPermission("verification.run");
   const canBulkVerify = hasPermission("verification.bulk");
+  const canEnrich = hasPermission("enrichment.run");
+  const canBulkEnrich = hasPermission("enrichment.bulk");
+  const { data: icpProfiles } = useIcpProfiles(false, hasPermission("icp.read"));
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -94,6 +119,9 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
       search: debouncedSearch || undefined,
       status: statusFilter.length ? statusFilter : undefined,
       verification_status: verificationFilter.length ? verificationFilter : undefined,
+      icp_band: bandFilter.length ? bandFilter : undefined,
+      icp_profile_id: icpProfileFilter || undefined,
+      seniority: seniorityFilter.length ? seniorityFilter : undefined,
       tag: tagFilter.length ? tagFilter : undefined,
       favorite: showFavoritesOnly ? true : undefined,
       archived: showArchived ? true : undefined,
@@ -102,7 +130,7 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
       page,
       page_size: pageSize,
     }),
-    [debouncedSearch, statusFilter, verificationFilter, tagFilter, showFavoritesOnly, showArchived, sorting, page, pageSize],
+    [debouncedSearch, statusFilter, verificationFilter, bandFilter, icpProfileFilter, seniorityFilter, tagFilter, showFavoritesOnly, showArchived, sorting, page, pageSize],
   );
 
   const { leads, meta, isLoading } = useLeads(query);
@@ -135,9 +163,10 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
         },
         onResearch: (lead) => void triggerResearch({ leadId: lead.id }),
         onVerifyEmail: canVerify ? (lead) => setVerifyLeadIds([lead.id]) : undefined,
+        onEnrich: canEnrich ? (lead) => setEnrich({ ids: [lead.id], mode: "enrich" }) : undefined,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- action callbacks are stable enough for column defs
-    [onEditLead, canVerify],
+    [onEditLead, canVerify, canEnrich],
   );
 
   const table = useReactTable({
@@ -216,6 +245,47 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
               className="w-40"
             />
             <MultiSelect
+              options={BAND_OPTIONS}
+              values={bandFilter}
+              onValuesChange={(values) => {
+                setBandFilter(values);
+                setPage(1);
+              }}
+              placeholder="ICP band"
+              className="w-36"
+            />
+            {(icpProfiles?.length ?? 0) > 1 && (bandFilter.length > 0 || icpProfileFilter) && (
+              <Select
+                value={icpProfileFilter || "primary"}
+                onValueChange={(value) => {
+                  setIcpProfileFilter(value === "primary" ? "" : value);
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-9 w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="primary">Default profile</SelectItem>
+                  {(icpProfiles ?? []).map((profile) => (
+                    <SelectItem key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <MultiSelect
+              options={SENIORITY_OPTIONS}
+              values={seniorityFilter}
+              onValuesChange={(values) => {
+                setSeniorityFilter(values);
+                setPage(1);
+              }}
+              placeholder="Seniority"
+              className="w-36"
+            />
+            <MultiSelect
               options={tagOptions}
               values={tagFilter}
               onValuesChange={(values) => {
@@ -262,6 +332,17 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
               <Sparkles className="size-4" />
               Research Selected
             </Button>
+            {(selectedLeadIds.length === 1 ? canEnrich : canBulkEnrich) && (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => setEnrich({ ids: selectedLeadIds, mode: "enrich" })}>
+                  <Target className="size-4" />
+                  Enrich & Score
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setEnrich({ ids: selectedLeadIds, mode: "score" })}>
+                  Score Only
+                </Button>
+              </>
+            )}
             {(selectedLeadIds.length === 1 ? canVerify : canBulkVerify) && (
               <Button variant="ghost" size="sm" onClick={() => setVerifyLeadIds(selectedLeadIds)}>
                 <MailCheck className="size-4" />
@@ -430,6 +511,16 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
           await bulkGenerate({ lead_ids: selectedLeadIds, template_type: templateType, tone });
           setRowSelection({});
         }}
+      />
+      <EnrichDialog
+        open={enrich !== null}
+        onOpenChange={(open) => {
+          if (!open) setEnrich(null);
+        }}
+        target="lead"
+        ids={enrich?.ids ?? []}
+        initialMode={enrich?.mode ?? "enrich"}
+        onFinished={() => setRowSelection({})}
       />
       <VerifyEmailDialog
         open={verifyLeadIds !== null}
