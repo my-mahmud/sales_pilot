@@ -461,7 +461,11 @@ async def test_crashed_run_resumes_without_repeating_paid_steps(
 # ─── API: settings, secrets, permissions ───────────────────────────────────────
 
 
-async def test_provider_keys_are_encrypted_and_never_returned(client: AsyncClient, db: AsyncSession) -> None:
+async def test_provider_keys_are_encrypted_and_never_returned(
+    client: AsyncClient, db: AsyncSession, monkeypatch
+) -> None:
+    # A key in the local .env would keep the provider configured after the org key is cleared.
+    monkeypatch.setattr(get_settings(), "zerobounce_api_key", None)
     await register_user(client)
     response = await client.put("/api/v1/verification/providers/zerobounce", json={"api_key": "zb-very-secret"})
     data = response.json()["data"]

@@ -135,6 +135,8 @@ class ActivityTypeEnum(str, enum.Enum):
     CONTACT_LINKED = "contact_linked"
     # CRM Phase 2: email verification run finished (services/verification/runner.py)
     EMAIL_VERIFICATION_COMPLETED = "email_verification_completed"
+    ENRICHMENT_COMPLETED = "enrichment_completed"
+    ICP_SCORE_CALCULATED = "icp_score_calculated"
 
 
 class CompanySizeEnum(str, enum.Enum):
@@ -315,6 +317,7 @@ class AIAgentTypeEnum(str, enum.Enum):
     MEETING = "meeting"
     CRM = "crm"
     ANALYTICS = "analytics"
+    ICP_SCORING = "icp_scoring"
 
 
 class AIJobStatusEnum(str, enum.Enum):

@@ -198,6 +198,16 @@ class PipelineRunner:
         if on_finish is not None:
             on_finish(run, ordered)
         await self.db.commit()
+        # CRM Phase 3: ICP criteria can read email quality.
+        from app.services.icp.triggers import email_status_changed
+
+        try:
+            await email_status_changed(self.db, run.organization_id, run.email)
+        except Exception:  # scoring must never fail a verification run
+            import logging
+
+            logging.getLogger(__name__).exception("ICP rescore after verification failed")
+            await self.db.rollback()
         return run
 
     # ─── Steps ──────────────────────────────────────────────────────────────

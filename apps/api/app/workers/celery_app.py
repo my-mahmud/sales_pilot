@@ -48,9 +48,12 @@ Queues:
 - `verification` — Contact/lead email verification (app/workers/
   verification_tasks.py). Reacher SMTP checks and paid provider calls take
   seconds each and bulk jobs run for a long time, so they get their own queue.
+- `enrichment` — Enrichment + ICP scoring (app/workers/enrichment_tasks.py):
+  jobs wait on company research and call Jev / the LLM per record, and
+  debounced rescores follow data edits.
 
 Run a worker locally with:
-  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery
+  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,celery
 Run beat (for scheduled sends + hourly metrics) alongside it with:
   celery -A app.workers.celery_app beat --loglevel=info
 """
@@ -126,6 +129,8 @@ celery_app.conf.update(
         "analytics.*": {"queue": "analytics"},
         "billing.*": {"queue": "billing"},
         "verification.*": {"queue": "verification"},
+        "enrichment.*": {"queue": "enrichment"},
+        "icp.*": {"queue": "enrichment"},
     },
     task_time_limit=get_settings().ai_job_timeout_seconds * 2,
     task_soft_time_limit=get_settings().ai_job_timeout_seconds,
@@ -191,6 +196,14 @@ celery_app.conf.update(
             "task": "verification.resume_stale",
             "schedule": 60.0,
         },
+        "resume-stale-enrichment": {
+            "task": "enrichment.resume_stale",
+            "schedule": 60.0,
+        },
+        "icp-score-new-records": {
+            "task": "icp.score_new_records",
+            "schedule": 60.0,
+        },
         "billing-dunning-check": {
             "task": "billing.dunning_check",
             "schedule": crontab(hour=3, minute=0),
@@ -215,3 +228,4 @@ from app.workers import lead_source_tasks  # noqa: E402,F401
 from app.workers import meeting_tasks  # noqa: E402,F401
 from app.workers import research_tasks  # noqa: E402,F401
 from app.workers import verification_tasks  # noqa: E402,F401
+from app.workers import enrichment_tasks  # noqa: E402,F401

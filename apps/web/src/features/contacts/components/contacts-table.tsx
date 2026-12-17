@@ -13,10 +13,13 @@ import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-selec
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Archive, ArchiveRestore, MailCheck, Pencil, Users } from "@/icons";
+import { Archive, ArchiveRestore, MailCheck, Pencil, Target, Users } from "@/icons";
 import { CompaniesTablePagination } from "@/features/companies/components/companies-table-pagination";
 import { usePermissions } from "@/features/auth/hooks/use-permissions";
 import { VerificationBadge } from "@/features/verification/components/verification-badge";
+import { EnrichDialog } from "@/features/icp/components/enrich-dialog";
+import { IcpBadge } from "@/features/icp/components/icp-badge";
+import { SENIORITY_LABELS } from "@/features/icp/types";
 import { VerifyEmailDialog } from "@/features/verification/components/verify-email-dialog";
 import { STATUS_LABELS } from "@/features/verification/types";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
@@ -53,7 +56,20 @@ const VERIFICATION_OPTIONS: MultiSelectOption[] = (
   ["valid", "invalid", "risky", "catch_all", "unknown", "error", "unverified"] as const
 ).map((status) => ({ value: status, label: STATUS_LABELS[status] }));
 
-const SORTABLE: ContactSortField[] = ["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"];
+const SORTABLE: ContactSortField[] = ["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status", "icp_score"];
+
+const BAND_OPTIONS: MultiSelectOption[] = [
+  { value: "A", label: "Band A" },
+  { value: "B", label: "Band B" },
+  { value: "C", label: "Band C" },
+  { value: "D", label: "Band D" },
+  { value: "none", label: "Not scored" },
+];
+
+const SENIORITY_OPTIONS: MultiSelectOption[] = [
+  ...Object.entries(SENIORITY_LABELS).map(([value, label]) => ({ value, label })),
+  { value: "unknown", label: "Unknown" },
+];
 
 export interface ContactsTableProps {
   onEditContact: (contact: ContactResponse) => void;
@@ -67,6 +83,9 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   const [sourceFilter, setSourceFilter] = useState<string[]>([]);
   const [verificationFilter, setVerificationFilter] = useState<string[]>([]);
   const [verifyContactIds, setVerifyContactIds] = useState<string[] | null>(null);
+  const [bandFilter, setBandFilter] = useState<string[]>([]);
+  const [seniorityFilter, setSeniorityFilter] = useState<string[]>([]);
+  const [enrich, setEnrich] = useState<{ ids: string[]; mode: "enrich" | "score" } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [sorting, setSorting] = useState<SortingState>([{ id: "created_at", desc: true }]);
   const [page, setPage] = useState(1);
@@ -77,6 +96,8 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
   const canArchive = hasPermission("contacts.delete");
   const canVerify = hasPermission("verification.run");
   const canBulkVerify = hasPermission("verification.bulk");
+  const canEnrich = hasPermission("enrichment.run");
+  const canBulkEnrich = hasPermission("enrichment.bulk");
   const { archive, restore } = useContactMutations();
 
   const sortId = sorting[0]?.id as ContactSortField | undefined;
@@ -86,13 +107,15 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
       lifecycle_status: lifecycleFilter.length ? lifecycleFilter : undefined,
       source: sourceFilter.length ? sourceFilter : undefined,
       verification_status: verificationFilter.length ? verificationFilter : undefined,
+      icp_band: bandFilter.length ? bandFilter : undefined,
+      seniority: seniorityFilter.length ? seniorityFilter : undefined,
       archived: showArchived || undefined,
       sort_by: sortId && SORTABLE.includes(sortId) ? sortId : "created_at",
       sort_desc: sorting[0]?.desc ?? true,
       page,
       page_size: pageSize,
     }),
-    [debouncedSearch, lifecycleFilter, sourceFilter, verificationFilter, showArchived, sortId, sorting, page, pageSize],
+    [debouncedSearch, lifecycleFilter, sourceFilter, verificationFilter, bandFilter, seniorityFilter, showArchived, sortId, sorting, page, pageSize],
   );
 
   const { contacts, meta, isLoading } = useContacts(query);
@@ -145,6 +168,11 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
           ) : (
             <span className="text-caption text-muted-foreground">No email</span>
           ),
+      },
+      {
+        id: "icp_score",
+        header: ({ column }) => <DataTableColumnHeader column={column} title="ICP" />,
+        cell: ({ row }) => <IcpBadge score={row.original.icp_score} band={row.original.icp_band} />,
       },
       {
         id: "company",
@@ -215,13 +243,19 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         cell: ({ row }) => {
           const contact = row.original;
           const canVerifyRow = canVerify && Boolean(contact.email);
-          if (!canUpdate && !canArchive && !canVerifyRow) return null;
+          if (!canUpdate && !canArchive && !canVerifyRow && !canEnrich) return null;
           return (
             <DataTableRowActions>
               {canUpdate && (
                 <DropdownMenuItem onSelect={() => onEditContact(contact)}>
                   <Pencil className="size-4" />
                   Edit
+                </DropdownMenuItem>
+              )}
+              {canEnrich && (
+                <DropdownMenuItem onSelect={() => setEnrich({ ids: [contact.id], mode: "enrich" })}>
+                  <Target className="size-4" />
+                  Enrich & score
                 </DropdownMenuItem>
               )}
               {canVerifyRow && (
@@ -243,7 +277,7 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
         },
       },
     ],
-    [archive, restore, canUpdate, canArchive, canVerify, onEditContact],
+    [archive, restore, canUpdate, canArchive, canVerify, canEnrich, onEditContact],
   );
 
   const table = useReactTable({
@@ -264,7 +298,13 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
 
   const visibleColumnCount = table.getVisibleFlatColumns().length;
   const isFiltered = Boolean(
-    debouncedSearch || lifecycleFilter.length || sourceFilter.length || verificationFilter.length || showArchived,
+    debouncedSearch ||
+      lifecycleFilter.length ||
+      sourceFilter.length ||
+      verificationFilter.length ||
+      bandFilter.length ||
+      seniorityFilter.length ||
+      showArchived,
   );
   const pageContactIdsWithEmail = contacts.filter((contact) => contact.email).map((contact) => contact.id);
 
@@ -310,6 +350,37 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
               placeholder="Email check"
               className="w-40"
             />
+            <MultiSelect
+              options={BAND_OPTIONS}
+              values={bandFilter}
+              onValuesChange={(values) => {
+                setBandFilter(values);
+                setPage(1);
+              }}
+              placeholder="ICP band"
+              className="w-36"
+            />
+            <MultiSelect
+              options={SENIORITY_OPTIONS}
+              values={seniorityFilter}
+              onValuesChange={(values) => {
+                setSeniorityFilter(values);
+                setPage(1);
+              }}
+              placeholder="Seniority"
+              className="w-36"
+            />
+            {canBulkEnrich && contacts.length > 1 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEnrich({ ids: contacts.map((contact) => contact.id), mode: "enrich" })}
+              >
+                <Target className="size-4" />
+                Enrich this page
+              </Button>
+            )}
             {canBulkVerify && pageContactIdsWithEmail.length > 0 && (
               <Button
                 type="button"
@@ -393,6 +464,15 @@ export function ContactsTable({ onEditContact, onCreateContact }: ContactsTableP
           </TableBody>
         </Table>
       </div>
+      <EnrichDialog
+        open={enrich !== null}
+        onOpenChange={(open) => {
+          if (!open) setEnrich(null);
+        }}
+        target="contact"
+        ids={enrich?.ids ?? []}
+        initialMode={enrich?.mode ?? "enrich"}
+      />
       <VerifyEmailDialog
         open={verifyContactIds !== null}
         onOpenChange={(open) => {

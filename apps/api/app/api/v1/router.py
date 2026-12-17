@@ -27,12 +27,15 @@ from app.api.v1 import (
     verification,
     webhooks,
 )
+from app.api.v1 import icp
 
 router = APIRouter()
 router.include_router(auth.router)
 router.include_router(organizations.router)
 # Before leads/contacts: owns /leads/bulk/verify-email and /contacts/bulk/verify-email.
 router.include_router(verification.router)
+# Before leads/contacts too: owns /leads/bulk/enrich, /contacts/bulk/enrich.
+router.include_router(icp.router)
 router.include_router(leads.router)
 router.include_router(lead_sources.router)
 router.include_router(companies.router)

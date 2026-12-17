@@ -38,8 +38,15 @@ async def list_contacts(
     verification_status: list[str] | None = Query(
         default=None, description="valid, invalid, risky, catch_all, unknown, error, unverified"
     ),
+    icp_profile_id: uuid.UUID | None = Query(default=None),
+    icp_score_min: float | None = Query(default=None, ge=0, le=100),
+    icp_score_max: float | None = Query(default=None, ge=0, le=100),
+    icp_band: list[str] | None = Query(default=None),
+    seniority: list[str] | None = Query(default=None),
+    department: list[str] | None = Query(default=None),
+    enrichment_status: list[str] | None = Query(default=None),
     archived: bool = Query(default=False, description="true lists archived contacts only"),
-    sort_by: Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status"] = Query(
+    sort_by: Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status", "icp_score"] = Query(
         default="created_at"
     ),
     sort_desc: bool = Query(default=True),
@@ -57,6 +64,13 @@ async def list_contacts(
         owner_id=owner_id,
         source=source,
         verification_status=verification_status,
+        icp_profile_id=icp_profile_id,
+        icp_score_min=icp_score_min,
+        icp_score_max=icp_score_max,
+        icp_band=icp_band,
+        seniority=seniority,
+        department=department,
+        enrichment_status=enrichment_status,
         archived=archived,
         sort_by=sort_by,
         sort_desc=sort_desc,
