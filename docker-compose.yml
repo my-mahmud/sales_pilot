@@ -16,6 +16,9 @@ services:
       # with the in-network service names docker-compose provides.
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ai_sales_agent
       - REDIS_URL=redis://redis:6379/0
+      # The bundled Reacher service below. A URL saved in Settings → Email
+      # verification takes precedence over this one.
+      - REACHER_BASE_URL=http://reacher:8080
     ports: ["8000:8000"]
     restart: unless-stopped
     volumes: [api_uploads:/app/uploads]
@@ -36,7 +39,10 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ai_sales_agent
       - REDIS_URL=redis://redis:6379/0
-    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery", "--concurrency=4"]
+      # The bundled Reacher service below. A URL saved in Settings → Email
+      # verification takes precedence over this one.
+      - REACHER_BASE_URL=http://reacher:8080
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery", "--concurrency=4"]
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
@@ -53,11 +59,26 @@ services:
     environment:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/ai_sales_agent
       - REDIS_URL=redis://redis:6379/0
+      # The bundled Reacher service below. A URL saved in Settings → Email
+      # verification takes precedence over this one.
+      - REACHER_BASE_URL=http://reacher:8080
     command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel=info"]
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
+  reacher:
+    # Open-source SMTP email checker (https://reacher.email), step 1 of the
+    # verification chain. AGPL-3.0: it runs as its own service and SalesPilot
+    # only calls its HTTP API. It needs outbound port 25, which most home ISPs
+    # and cloud hosts block; without it Reacher answers "unknown" and the chain
+    # moves on to the paid providers. For production run it on a VPS with
+    # port 25 open and set its URL in Settings → Email verification.
+    image: reacherhq/backend:latest
+    environment:
+      - RCH__HTTP_HOST=0.0.0.0
+    ports: ["8080:8080"]
+    restart: unless-stopped
   postgres:
     image: postgres:16-alpine
     environment: { POSTGRES_DB: ai_sales_agent, POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres }

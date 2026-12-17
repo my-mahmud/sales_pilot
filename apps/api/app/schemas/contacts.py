@@ -53,6 +53,9 @@ class ContactResponse(BaseModel):
     last_name: str | None
     full_name: str
     email: str | None
+    email_verification_status: str | None = None
+    email_verified_at: datetime | None = None
+    email_verified_by: str | None = None
     phone: str | None
     job_title: str | None
     department: str | None
@@ -81,6 +84,9 @@ def serialize_contact(contact: Contact, *, lead_count: int = 0, owner=None) -> C
         last_name=contact.last_name,
         full_name=contact.full_name,
         email=contact.email,
+        email_verification_status=contact.email_verification_status,
+        email_verified_at=contact.email_verified_at,
+        email_verified_by=contact.email_verified_by,
         phone=contact.phone,
         job_title=contact.job_title,
         department=contact.department,

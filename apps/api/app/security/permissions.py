@@ -32,6 +32,10 @@ RESOURCE_ACTIONS: dict[str, tuple[str, ...]] = {
     "contacts": ("create", "read", "update", "delete", "import", "export", "bulk", "merge"),
     # Possible-duplicate review queue; merging also needs contacts.merge.
     "duplicates": ("read", "resolve"),
+    # Email verification (CRM Phase 2). run = verify one lead/contact; bulk =
+    # verify a selection (owner/admin only, decision 14); manage = providers,
+    # API keys, default pipeline, quotas and forced re-checks.
+    "verification": ("run", "bulk", "manage"),
     "notes": ("manage",),
     "attachments": ("manage",),
     # Module 12: reports were read-only (dashboard-embedded); the Reports
@@ -90,6 +94,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("contacts", "create"), ("contacts", "read"), ("contacts", "update"), ("contacts", "delete"),
         ("contacts", "import"),
         *_all("duplicates"),
+        ("verification", "run"),
         ("analytics", "read"),
         # Managers can see AI activity/spend but not reconfigure providers,
         # agents, or prompts (OWNER/ADMIN only, via ai.manage).
@@ -113,6 +118,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[RoleNameEnum, list[tuple[str, str]]] = {
         ("contacts", "create"),
         ("contacts", "read"),
         ("contacts", "update"),
+        ("verification", "run"),
         ("notes", "manage"),
         ("attachments", "manage"),
         ("campaigns", "read"),

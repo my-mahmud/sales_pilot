@@ -45,9 +45,12 @@ Queues:
   `rollup_usage`/`dunning_check` run hourly/daily — isolated so a webhook
   processing retry never competes with AI/email queues, and so a burst of
   Stripe redeliveries can't delay unrelated background work.
+- `verification` — Contact/lead email verification (app/workers/
+  verification_tasks.py). Reacher SMTP checks and paid provider calls take
+  seconds each and bulk jobs run for a long time, so they get their own queue.
 
 Run a worker locally with:
-  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+  celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery
 Run beat (for scheduled sends + hourly metrics) alongside it with:
   celery -A app.workers.celery_app beat --loglevel=info
 """
@@ -122,6 +125,7 @@ celery_app.conf.update(
         "campaigns.*": {"queue": "campaigns"},
         "analytics.*": {"queue": "analytics"},
         "billing.*": {"queue": "billing"},
+        "verification.*": {"queue": "verification"},
     },
     task_time_limit=get_settings().ai_job_timeout_seconds * 2,
     task_soft_time_limit=get_settings().ai_job_timeout_seconds,
@@ -183,6 +187,10 @@ celery_app.conf.update(
             "task": "imports.resume_stale",
             "schedule": 60.0,
         },
+        "resume-stale-verifications": {
+            "task": "verification.resume_stale",
+            "schedule": 60.0,
+        },
         "billing-dunning-check": {
             "task": "billing.dunning_check",
             "schedule": crontab(hour=3, minute=0),
@@ -206,3 +214,4 @@ from app.workers import import_tasks  # noqa: E402,F401
 from app.workers import lead_source_tasks  # noqa: E402,F401
 from app.workers import meeting_tasks  # noqa: E402,F401
 from app.workers import research_tasks  # noqa: E402,F401
+from app.workers import verification_tasks  # noqa: E402,F401

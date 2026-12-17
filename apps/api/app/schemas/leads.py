@@ -199,6 +199,9 @@ class LeadResponse(BaseModel):
     last_name: str | None
     full_name: str
     email: str | None
+    email_verification_status: str | None = None
+    email_verified_at: datetime | None = None
+    email_verified_by: str | None = None
     phone: str | None
     job_title: str | None
     company_name: str | None

@@ -72,6 +72,7 @@ class ContactService:
         company_id: uuid.UUID | None = None,
         owner_id: uuid.UUID | None = None,
         source: list[str] | None = None,
+        verification_status: list[str] | None = None,
         archived: bool = False,
         sort_by: ContactSort = "created_at",
         sort_desc: bool = True,
@@ -104,6 +105,13 @@ class ContactService:
             query = query.where(Contact.owner_id == owner_id)
         if source:
             query = query.where(Contact.source.in_(source))
+        if verification_status:
+            # "unverified" = never checked (NULL).
+            named = [s for s in verification_status if s != "unverified"]
+            verification_conditions = [Contact.email_verification_status.in_(named)] if named else []
+            if "unverified" in verification_status:
+                verification_conditions.append(Contact.email_verification_status.is_(None))
+            query = query.where(or_(*verification_conditions))
 
         total = await self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
         column = getattr(Contact, sort_by)

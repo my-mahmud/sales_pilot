@@ -215,7 +215,7 @@ services:
       - worker
       - --loglevel=info
       - -Q
-      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+      - ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery
       - --concurrency=6
     stop_grace_period: 130s
 ```

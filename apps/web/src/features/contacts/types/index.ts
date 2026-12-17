@@ -30,6 +30,10 @@ export interface ContactResponse {
   last_name: string | null;
   full_name: string;
   email: string | null;
+  /** Latest email verification verdict (null = never verified). */
+  email_verification_status: string | null;
+  email_verified_at: string | null;
+  email_verified_by: string | null;
   phone: string | null;
   job_title: string | null;
   department: string | null;
@@ -72,6 +76,8 @@ export interface ContactsQuery {
   lifecycle_status?: string[];
   source?: string[];
   company_id?: string;
+  /** valid, invalid, risky, catch_all, unknown, error, unverified */
+  verification_status?: string[];
   archived?: boolean;
   sort_by?: ContactSortField;
   sort_desc?: boolean;

@@ -21,6 +21,7 @@ import {
   ArchiveRestore,
   Download,
   Mail,
+  MailCheck,
   Rocket,
   Send,
   Sparkles,
@@ -30,6 +31,9 @@ import {
   UserCog,
 } from "@/icons";
 import { AddToCampaignDialog } from "@/features/campaigns/components/add-to-campaign-dialog";
+import { usePermissions } from "@/features/auth/hooks/use-permissions";
+import { VerifyEmailDialog } from "@/features/verification/components/verify-email-dialog";
+import { STATUS_LABELS } from "@/features/verification/types";
 import { useOrganizationMembers } from "@/features/organizations/hooks/use-organization-members";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useBulkLeads } from "../hooks/use-bulk-leads";
@@ -51,6 +55,10 @@ const STATUS_OPTIONS: MultiSelectOption[] = LEAD_STATUS_CHOICES.map((status) => 
   label: LEAD_STATUS_LABELS[status],
 }));
 
+const VERIFICATION_OPTIONS: MultiSelectOption[] = (
+  ["valid", "invalid", "risky", "catch_all", "unknown", "error", "unverified"] as const
+).map((status) => ({ value: status, label: STATUS_LABELS[status] }));
+
 export interface LeadsTableProps {
   onEditLead: (lead: LeadResponse) => void;
   onCreateLead: () => void;
@@ -61,6 +69,11 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 350);
   const [statusFilter, setStatusFilter] = useState<string[]>([]);
+  const [verificationFilter, setVerificationFilter] = useState<string[]>([]);
+  const [verifyLeadIds, setVerifyLeadIds] = useState<string[] | null>(null);
+  const { hasPermission } = usePermissions();
+  const canVerify = hasPermission("verification.run");
+  const canBulkVerify = hasPermission("verification.bulk");
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -80,6 +93,7 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
     () => ({
       search: debouncedSearch || undefined,
       status: statusFilter.length ? statusFilter : undefined,
+      verification_status: verificationFilter.length ? verificationFilter : undefined,
       tag: tagFilter.length ? tagFilter : undefined,
       favorite: showFavoritesOnly ? true : undefined,
       archived: showArchived ? true : undefined,
@@ -88,7 +102,7 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
       page,
       page_size: pageSize,
     }),
-    [debouncedSearch, statusFilter, tagFilter, showFavoritesOnly, showArchived, sorting, page, pageSize],
+    [debouncedSearch, statusFilter, verificationFilter, tagFilter, showFavoritesOnly, showArchived, sorting, page, pageSize],
   );
 
   const { leads, meta, isLoading } = useLeads(query);
@@ -120,9 +134,10 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
           deleteConfirm.open();
         },
         onResearch: (lead) => void triggerResearch({ leadId: lead.id }),
+        onVerifyEmail: canVerify ? (lead) => setVerifyLeadIds([lead.id]) : undefined,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- action callbacks are stable enough for column defs
-    [onEditLead],
+    [onEditLead, canVerify],
   );
 
   const table = useReactTable({
@@ -191,6 +206,16 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
               className="w-40"
             />
             <MultiSelect
+              options={VERIFICATION_OPTIONS}
+              values={verificationFilter}
+              onValuesChange={(values) => {
+                setVerificationFilter(values);
+                setPage(1);
+              }}
+              placeholder="Email check"
+              className="w-40"
+            />
+            <MultiSelect
               options={tagOptions}
               values={tagFilter}
               onValuesChange={(values) => {
@@ -237,6 +262,12 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
               <Sparkles className="size-4" />
               Research Selected
             </Button>
+            {(selectedLeadIds.length === 1 ? canVerify : canBulkVerify) && (
+              <Button variant="ghost" size="sm" onClick={() => setVerifyLeadIds(selectedLeadIds)}>
+                <MailCheck className="size-4" />
+                Verify Emails
+              </Button>
+            )}
             <Button variant="ghost" size="sm" onClick={() => setBulkGenerateOpen(true)}>
               <Mail className="size-4" />
               Generate Emails
@@ -399,6 +430,15 @@ export function LeadsTable({ onEditLead, onCreateLead }: LeadsTableProps): React
           await bulkGenerate({ lead_ids: selectedLeadIds, template_type: templateType, tone });
           setRowSelection({});
         }}
+      />
+      <VerifyEmailDialog
+        open={verifyLeadIds !== null}
+        onOpenChange={(open) => {
+          if (!open) setVerifyLeadIds(null);
+        }}
+        target="lead"
+        ids={verifyLeadIds ?? []}
+        onFinished={() => setRowSelection({})}
       />
       <AddToCampaignDialog
         open={addToCampaignOpen}

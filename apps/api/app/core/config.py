@@ -132,6 +132,20 @@ class Settings(BaseSettings):
     research_website_fetch_timeout_seconds: int = 8
     research_website_max_bytes: int = 500_000
 
+    # ─── Email verification (CRM Phase 2, services/verification/) ──────────────
+    # Platform-level fallback credentials. An organization's own keys, saved in
+    # Settings > Email verification, take precedence. A provider with neither
+    # is shown as "not configured" and can't be picked.
+    reacher_base_url: str | None = None  # e.g. http://reacher.internal:8080 (self-hosted, port 25 open)
+    reacher_secret: str | None = None  # sent as x-reacher-secret if the server sets RCH__HEADER_SECRET
+    zerobounce_api_key: str | None = None
+    neverbounce_api_key: str | None = None
+    hunter_api_key: str | None = None
+    # Run verifications inside the API process instead of the `verification`
+    # Celery queue. Tests and local runs without a worker only.
+    verification_execute_eagerly: bool = False
+    verification_bulk_max_emails: int = 10_000
+
     # ─── File uploads (organization/company logos, lead/company attachments) ──
     # "local" writes to `upload_dir` (must be a Docker volume, not
     # container-ephemeral storage, to survive rebuilds) and serves it back via

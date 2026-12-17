@@ -21,6 +21,10 @@ from app.models.crm.models import (  # noqa: F401
 from app.models.crm.acquisition import (  # noqa: F401
     LeadSource, ImportJob, ImportRow, ImportFile,
 )
+from app.models.crm.verification import (  # noqa: F401
+    EmailVerificationSettings, EmailVerificationProviderConfig, EmailVerificationJob,
+    EmailVerificationRun, EmailVerificationResult,
+)
 from app.models.campaigns.models import (  # noqa: F401
     Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
 )

@@ -94,6 +94,8 @@ cp .env.example .env                     # root-level defaults
 docker compose up --build
 ```
 
+`docker compose up` also loads `docker-compose.override.yml`, which runs everything in dev mode: your source is mounted into the containers, the API and Celery restart when you save a `.py` file, the web app hot-reloads, and pending migrations run when the API starts. Rebuild (`docker compose up -d --build -V`) only after changing dependencies. For the production-style images, use `docker compose -f docker-compose.yml up --build`.
+
 Then open:
 
 - **App** — http://localhost:3000
@@ -112,7 +114,7 @@ alembic upgrade head
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 # Worker + scheduler (separate terminals)
-celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,celery
+celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,celery
 celery -A app.workers.celery_app beat --loglevel=info
 
 # Web
