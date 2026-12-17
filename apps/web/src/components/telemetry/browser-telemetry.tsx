@@ -5,7 +5,7 @@ import { startBrowserTelemetry } from "@/lib/telemetry/browser";
 
 export function BrowserTelemetry(): null {
   useEffect(() => {
-    startBrowserTelemetry();
+    void startBrowserTelemetry();
   }, []);
   return null;
 }
