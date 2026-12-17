@@ -5,7 +5,6 @@ import type {
   BulkActionResponse,
   BulkCompanyActionRequest,
   CompaniesQuery,
-  CompanyActivityResponse,
   CompanyAttachmentResponse,
   CompanyCreateRequest,
   CompanyEmployeeResponse,
@@ -215,23 +214,6 @@ export async function getCompanyResearchHistory(
   };
 }
 
-// ─── Activities ─────────────────────────────────────────────────────────────────
-
-export async function getCompanyActivities(
-  companyId: string,
-  page = 1,
-  pageSize = 50,
-): Promise<{ activities: CompanyActivityResponse[]; meta: PaginationMeta }> {
-  const { data } = await apiClient.get<ApiResponse<CompanyActivityResponse[]>>(
-    `/companies/${companyId}/activities`,
-    { params: { page, page_size: pageSize } },
-  );
-  return {
-    activities: data.data ?? [],
-    meta: (data.meta as unknown as PaginationMeta) ?? { page: 1, page_size: pageSize, total: 0 },
-  };
-}
-
 export const companyService = {
   getCompanies,
   getCompany,
@@ -253,7 +235,6 @@ export const companyService = {
   uploadCompanyAttachment,
   getCompanyAttachments,
   deleteCompanyAttachment,
-  getCompanyActivities,
   triggerCompanyResearch,
   getCompanyResearch,
   getCompanyResearchHistory,
