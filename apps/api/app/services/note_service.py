@@ -46,32 +46,34 @@ class NoteService:
 
     async def update(
         self, *, note_id: uuid.UUID, content: str | None, is_pinned: bool | None, actor: User,
-        lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None,
+        lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None, contact_id: uuid.UUID | None = None,
     ) -> Note:
-        note = await self.notes.get_by_id(note_id, lead_id=lead_id, company_id=company_id)
+        note = await self.notes.get_by_id(note_id, lead_id=lead_id, company_id=company_id, contact_id=contact_id)
         if note is None:
             raise NotFoundError("Note not found.")
         note = await self.notes.update(note, content=content, is_pinned=is_pinned, updated_by=actor.id)
         await self.activities.record(
-            organization_id=note.organization_id, lead_id=lead_id, company_id=company_id, actor_id=actor.id,
+            organization_id=note.organization_id, lead_id=lead_id, company_id=company_id, contact_id=contact_id,
+            actor_id=actor.id,
             activity_type=ActivityTypeEnum.NOTE_UPDATED,
             summary=f"Note updated by {actor.full_name}",
             entity_type="note", entity_id=note.id,
         )
         await self.db.commit()
-        return await self.notes.get_by_id(note.id, lead_id=lead_id, company_id=company_id)  # type: ignore[return-value]
+        return await self.notes.get_by_id(note.id, lead_id=lead_id, company_id=company_id, contact_id=contact_id)  # type: ignore[return-value]
 
     async def delete(
         self, *, note_id: uuid.UUID, actor: User,
-        lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None,
+        lead_id: uuid.UUID | None = None, company_id: uuid.UUID | None = None, contact_id: uuid.UUID | None = None,
     ) -> None:
-        note = await self.notes.get_by_id(note_id, lead_id=lead_id, company_id=company_id)
+        note = await self.notes.get_by_id(note_id, lead_id=lead_id, company_id=company_id, contact_id=contact_id)
         if note is None:
             raise NotFoundError("Note not found.")
         organization_id = note.organization_id
         await self.notes.delete(note)
         await self.activities.record(
-            organization_id=organization_id, lead_id=lead_id, company_id=company_id, actor_id=actor.id,
+            organization_id=organization_id, lead_id=lead_id, company_id=company_id, contact_id=contact_id,
+            actor_id=actor.id,
             activity_type=ActivityTypeEnum.NOTE_DELETED,
             summary=f"Note deleted by {actor.full_name}",
         )

@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
-from app.models.ai.models import AIJob, CompanyResearch
+from app.models.ai.models import CompanyResearch
 from app.models.crm.icp import EnrichmentJob, EnrichmentJobItem, IcpProfile, ResearchSource
 from app.models.crm.models import Company, Contact, Lead
 from app.models.enums import ActivityTypeEnum, AIJobStatusEnum
@@ -366,6 +366,11 @@ class EnrichmentService:
             self.db.add(company)
             await self.db.flush()
         if company is not None:
+            if isinstance(record, Contact):
+                # Keep contact_company_relationships in step (CRM Phase 4).
+                from app.services.crm.relationship_service import RelationshipService
+
+                await RelationshipService(self.db).apply_pointer_change(record, company.id, actor_id=job.requested_by)
             record.company_id = company.id
             await self.db.flush()
         return company
@@ -471,12 +476,16 @@ class EnrichmentService:
         detail["problems"] = problems
         record.enrichment_status = status
         record.enriched_at = datetime.now(timezone.utc)
-        if isinstance(record, Lead):
-            await self.activities.record(
-                organization_id=job.organization_id, lead_id=record.id, actor_id=job.requested_by,
-                activity_type=ActivityTypeEnum.ENRICHMENT_COMPLETED,
-                summary=f"Enrichment {status}" + (f" ({', '.join(problems)})" if problems else ""),
-                metadata={"job_id": str(job.id), "status": status},
-            )
+        # Lead or contact timeline (ACT-04).
+        await self.activities.record(
+            organization_id=job.organization_id, actor_id=job.requested_by,
+            lead_id=record.id if isinstance(record, Lead) else None,
+            contact_id=record.id if isinstance(record, Contact) else None,
+            entity_type="enrichment_job", entity_id=job.id,
+            idempotency_key=f"enrichment:{job.id}:{record.id}:{status}",
+            activity_type=ActivityTypeEnum.ENRICHMENT_COMPLETED,
+            summary=f"Enrichment {status}" + (f" ({', '.join(problems)})" if problems else ""),
+            metadata={"job_id": str(job.id), "status": status},
+        )
         await self.db.flush()
         return status, detail, cost

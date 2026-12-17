@@ -33,25 +33,25 @@ class LeadSource(BaseModel):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     source_type: Mapped[str] = mapped_column(
-        String(30), nullable=False, default="google_sheet", comment="google_sheet"
+        String(30), nullable=False, default="google_sheet", server_default="google_sheet", comment="google_sheet"
     )
     sheet_url: Mapped[str] = mapped_column(String(1024), nullable=False)
     spreadsheet_id: Mapped[str] = mapped_column(String(128), nullable=False)
     sheet_gid: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     column_mapping: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, default=dict,
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"),
         comment="sheet header -> lead field; empty means auto-detect each run"
     )
     schedule_time: Mapped[str] = mapped_column(
-        String(5), nullable=False, default="09:00", comment="HH:MM, local to `timezone`"
+        String(5), nullable=False, default="09:00", server_default="09:00", comment="HH:MM, local to `timezone`"
     )
-    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
-    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC", server_default="UTC")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     next_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     __table_args__ = (
         Index(
@@ -76,16 +76,16 @@ class ImportJob(BaseModel):
         String(30), nullable=False, comment="csv_import, google_sheet_sync"
     )
     trigger: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="manual", comment="manual, schedule, run_now"
+        String(20), nullable=False, default="manual", server_default="manual", comment="manual, schedule, run_now"
     )
     status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="queued",
+        String(20), nullable=False, default="queued", server_default="queued",
         comment="queued, processing, completed, failed"
     )
-    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    created_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    skipped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_rows: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    skipped_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     error_code: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)

@@ -357,12 +357,12 @@ class PipelineRunner:
             .values(**values)
             .execution_options(synchronize_session="fetch")
         )
-        if run.lead_id is not None:
+        if run.lead_id is not None or run.contact_id is not None:
             label = PROVIDER_INFO[run.decided_by].label if run.decided_by in PROVIDER_INFO else None
             summary = f"Email verified: {run.final_status.replace('_', ' ')}" + (f" (by {label})" if label else "")
             self.db.add(
                 Activity(
-                    organization_id=run.organization_id, lead_id=run.lead_id,
+                    organization_id=run.organization_id, lead_id=run.lead_id, contact_id=run.contact_id,
                     actor_id=run.created_by, activity_type=ActivityTypeEnum.EMAIL_VERIFICATION_COMPLETED,
                     summary=summary[:512], entity_type="email_verification_run", entity_id=run.id,
                     metadata_={"final_status": run.final_status, "decided_by": run.decided_by,

@@ -249,6 +249,8 @@ class MeetingService:
                 organization_id=organization_id, lead_id=lead.id, actor_id=None,
                 activity_type=ActivityTypeEnum.MEETING_SCHEDULED,
                 summary=f"Meeting confirmed with {lead.full_name} for {chosen[0].isoformat()}.",
+                entity_type="meeting", entity_id=meeting.id,
+                idempotency_key=f"meeting_scheduled:{meeting.id}:{chosen[0].isoformat()}",
             )
         if meeting.owner_id:
             await self.notifications.create(
@@ -341,6 +343,13 @@ class MeetingService:
             action=AuditActionEnum.UPDATE, resource_type="meeting", resource_id=meeting.id,
             changes={"event": "meeting_cancelled", "reason": reason},
         )
+        if meeting.lead_id is not None:
+            await self.activities.record(
+                organization_id=organization_id, lead_id=meeting.lead_id, actor_id=actor.id,
+                activity_type=ActivityTypeEnum.MEETING_CANCELLED,
+                summary=f"Meeting '{meeting.title}' cancelled" + (f": {reason}" if reason else "."),
+                entity_type="meeting", entity_id=meeting.id, idempotency_key=f"meeting_cancelled:{meeting.id}",
+            )
         await self.db.commit()
         return await self.require_meeting(meeting.id, organization_id)
 
@@ -365,6 +374,7 @@ class MeetingService:
                 organization_id=organization_id, lead_id=meeting.lead_id, actor_id=actor.id,
                 activity_type=ActivityTypeEnum.MEETING_COMPLETED,
                 summary=f"Meeting '{meeting.title}' marked completed.",
+                entity_type="meeting", entity_id=meeting.id, idempotency_key=f"meeting_completed:{meeting.id}",
             )
         await self.audit_log.record(
             organization_id=organization_id, actor_id=actor.id, actor_email=actor.email,

@@ -78,6 +78,7 @@ class ContactResponse(BaseModel):
     source_ref: str | None
     import_job_id: str | None
     lead_count: int
+    last_activity_at: datetime | None = None
     archived_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -118,6 +119,7 @@ def serialize_contact(contact: Contact, *, lead_count: int = 0, owner=None) -> C
         source_ref=contact.source_ref,
         import_job_id=str(contact.import_job_id) if contact.import_job_id else None,
         lead_count=lead_count,
+        last_activity_at=contact.last_activity_at,
         archived_at=contact.archived_at,
         created_at=contact.created_at,
         updated_at=contact.updated_at,

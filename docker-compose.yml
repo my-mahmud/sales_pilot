@@ -42,7 +42,7 @@ services:
       # The bundled Reacher service below. A URL saved in Settings → Email
       # verification takes precedence over this one.
       - REACHER_BASE_URL=http://reacher:8080
-    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,celery", "--concurrency=4"]
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "-Q", "ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,crm,celery", "--concurrency=4"]
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }

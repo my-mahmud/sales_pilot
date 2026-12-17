@@ -419,13 +419,16 @@ class ScoringEngine:
                 reasoning=f"ICP '{profile.name}' v{profile.version}", scored_at=now,
                 model_version=f"icp:v{profile.version}",
             ))
-            if previous_band != outcome.band and outcome.band:
-                await self.activities.record(
-                    organization_id=profile.organization_id, lead_id=record.id, actor_id=None,
-                    activity_type=ActivityTypeEnum.ICP_SCORE_CALCULATED,
-                    summary=f"ICP '{profile.name}': {outcome.score:g} ({outcome.band})",
-                    metadata={"profile_id": str(profile.id), "score": outcome.score, "band": outcome.band},
-                )
+        # Timeline event when the band changes (lead or contact, ACT-04).
+        if previous_band != outcome.band and outcome.band:
+            await self.activities.record(
+                organization_id=profile.organization_id, actor_id=None,
+                lead_id=record.id if record_type == "lead" else None,
+                contact_id=record.id if record_type == "contact" else None,
+                activity_type=ActivityTypeEnum.ICP_SCORE_CALCULATED,
+                summary=f"ICP '{profile.name}': {outcome.score:g} ({outcome.band})",
+                metadata={"profile_id": str(profile.id), "score": outcome.score, "band": outcome.band},
+            )
         await self.db.flush()
         return row
 

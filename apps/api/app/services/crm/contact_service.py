@@ -30,14 +30,20 @@ from app.services.enrichment.provenance import record_manual_edit
 from app.services.icp.triggers import apply_title_rules, records_changed
 from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
 from app.models.crm.models import Company, Contact, Lead
-from app.models.enums import AuditActionEnum
+from app.models.enums import ActivityTypeEnum, AuditActionEnum
+from app.models.remaining_domains import AuditLog
+from app.repositories.activity_repository import ActivityRepository
+from app.services.crm.duplicate_service import DuplicateService
+from app.services.crm.relationship_service import RelationshipService
 from app.models.identity.models import User
 from app.repositories.audit_log_repository import AuditLogRepository
 from app.schemas.contacts import ContactCreateRequest, ContactUpdateRequest
 from app.services.crm.acquisition_service import AcquisitionService
 from app.services.crm.normalization import clean_text, is_valid_email, normalize_email, normalize_phone
 
-ContactSort = Literal["created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status", "icp_score"]
+ContactSort = Literal[
+    "created_at", "updated_at", "first_name", "last_name", "email", "lifecycle_status", "icp_score", "last_activity_at",
+]
 
 _TEXT_FIELDS = (
     "first_name", "last_name", "phone", "job_title", "department", "linkedin_url",
@@ -83,12 +89,68 @@ class ContactService:
         seniority: list[str] | None = None,
         department: list[str] | None = None,
         enrichment_status: list[str] | None = None,
+        job_title: str | None = None,
+        has_company: bool | None = None,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        last_activity_after: datetime | None = None,
+        last_activity_before: datetime | None = None,
+        ids: list[uuid.UUID] | None = None,
+        list_id: uuid.UUID | None = None,
         archived: bool = False,
         sort_by: ContactSort = "created_at",
         sort_desc: bool = True,
         page: int = 1,
         page_size: int = 25,
     ) -> tuple[list[Contact], int]:
+        query = self.filtered_query(
+            organization_id, search=search, lifecycle_status=lifecycle_status, company_id=company_id,
+            owner_id=owner_id, source=source, verification_status=verification_status,
+            icp_profile_id=icp_profile_id, icp_score_min=icp_score_min, icp_score_max=icp_score_max,
+            icp_band=icp_band, seniority=seniority, department=department, enrichment_status=enrichment_status,
+            job_title=job_title, has_company=has_company, created_after=created_after, created_before=created_before,
+            last_activity_after=last_activity_after, last_activity_before=last_activity_before, ids=ids,
+            list_id=list_id, archived=archived,
+        )
+        total = await self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
+        column = getattr(Contact, sort_by)
+        order = column.desc().nulls_last() if sort_desc else column.asc().nulls_last()
+        rows = await self.db.scalars(
+            query.options(selectinload(Contact.company))
+            .order_by(order, Contact.id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        return list(rows), total
+
+    def filtered_query(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        search: str | None = None,
+        lifecycle_status: list[str] | None = None,
+        company_id: uuid.UUID | None = None,
+        owner_id: uuid.UUID | None = None,
+        source: list[str] | None = None,
+        verification_status: list[str] | None = None,
+        icp_profile_id: uuid.UUID | None = None,
+        icp_score_min: float | None = None,
+        icp_score_max: float | None = None,
+        icp_band: list[str] | None = None,
+        seniority: list[str] | None = None,
+        department: list[str] | None = None,
+        enrichment_status: list[str] | None = None,
+        job_title: str | None = None,
+        has_company: bool | None = None,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        last_activity_after: datetime | None = None,
+        last_activity_before: datetime | None = None,
+        ids: list[uuid.UUID] | None = None,
+        list_id: uuid.UUID | None = None,
+        archived: bool = False,
+    ) -> Select:
+        """The contacts list query (CRM-07); export and bulk actions reuse it."""
         query: Select = select(Contact).where(
             Contact.organization_id == organization_id, Contact.deleted_at.is_(None)
         )
@@ -127,17 +189,30 @@ class ContactService:
             bands=icp_band, seniority=seniority, department=department, enrichment_status=enrichment_status,
         ):
             query = query.where(condition)
+        if title := clean_text(job_title):
+            query = query.where(func.lower(Contact.job_title).like(f"%{title.lower()}%"))
+        if has_company is not None:
+            query = query.where(Contact.company_id.is_not(None) if has_company else Contact.company_id.is_(None))
+        if created_after is not None:
+            query = query.where(Contact.created_at >= created_after)
+        if created_before is not None:
+            query = query.where(Contact.created_at < created_before)
+        if last_activity_after is not None:
+            query = query.where(Contact.last_activity_at >= last_activity_after)
+        if last_activity_before is not None:
+            query = query.where(Contact.last_activity_at < last_activity_before)
+        if ids:
+            query = query.where(Contact.id.in_(ids))
+        if list_id is not None:
+            from app.models.crm.audiences import ContactListMembership
 
-        total = await self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
-        column = getattr(Contact, sort_by)
-        order = column.desc().nulls_last() if sort_desc else column.asc().nulls_last()
-        rows = await self.db.scalars(
-            query.options(selectinload(Contact.company))
-            .order_by(order, Contact.id)
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-        return list(rows), total
+            query = query.where(Contact.id.in_(
+                select(ContactListMembership.contact_id).where(
+                    ContactListMembership.list_id == list_id,
+                    ContactListMembership.organization_id == organization_id,
+                )
+            ))
+        return query
 
     async def lead_counts(self, contact_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
         if not contact_ids:
@@ -184,12 +259,19 @@ class ContactService:
             )
         self.db.add(contact)
         await self.db.flush()
+        if contact.company_id is not None:
+            await RelationshipService(self.db).apply_pointer_change(contact, contact.company_id, actor_id=actor.id)
         await self.audit_log.record(
             organization_id=organization_id, actor_id=actor.id, actor_email=actor.email,
             action=AuditActionEnum.CREATE, resource_type="contact", resource_id=contact.id,
         )
+        await ActivityRepository(self.db).record(
+            organization_id=organization_id, actor_id=actor.id, activity_type=ActivityTypeEnum.CONTACT_CREATED,
+            contact_id=contact.id, company_id=contact.company_id, summary=f"Contact created by {actor.full_name}",
+        )
         await self.db.commit()
         await records_changed(self.db, organization_id, "contact", [contact.id], {"company_id"})
+        await DuplicateService(self.db).detect_and_commit(organization_id, [contact.id])
         return await self.get(contact.id, organization_id)
 
     async def update(self, contact: Contact, *, payload: ContactUpdateRequest, actor: User) -> Contact:
@@ -214,9 +296,12 @@ class ContactService:
             if getattr(contact, key) != value:
                 if key not in ("email_normalized", "normalized_phone"):
                     changes[key] = {"from": _jsonable(getattr(contact, key)), "to": _jsonable(value)}
+                if key == "company_id":
+                    await RelationshipService(self.db).apply_pointer_change(contact, value, actor_id=actor.id)
                 setattr(contact, key, value)
         if changes:
             contact.updated_by = actor.id
+            await self._record_update_activities(contact, changes, actor)
             apply_title_rules(contact, set(changes))
             await record_manual_edit(
                 self.db, organization_id=contact.organization_id, record_type="contact", record_id=contact.id,
@@ -229,6 +314,8 @@ class ContactService:
             )
             await self.db.commit()
             await records_changed(self.db, contact.organization_id, "contact", [contact.id], set(changes))
+            if changes.keys() & {"first_name", "last_name", "phone", "email", "company_id"}:
+                await DuplicateService(self.db).detect_and_commit(contact.organization_id, [contact.id])
         return await self.get(contact.id, contact.organization_id)
 
     async def archive(self, contact: Contact, *, actor: User) -> Contact:
@@ -239,6 +326,11 @@ class ContactService:
                 organization_id=contact.organization_id, actor_id=actor.id, actor_email=actor.email,
                 action=AuditActionEnum.DELETE, resource_type="contact", resource_id=contact.id,
                 changes={"archived": True},
+            )
+            await ActivityRepository(self.db).record(
+                organization_id=contact.organization_id, actor_id=actor.id,
+                activity_type=ActivityTypeEnum.CONTACT_ARCHIVED, contact_id=contact.id,
+                summary=f"Archived by {actor.full_name}",
             )
             await self.db.commit()
         return await self.get(contact.id, contact.organization_id)
@@ -251,8 +343,98 @@ class ContactService:
                 organization_id=contact.organization_id, actor_id=actor.id, actor_email=actor.email,
                 action=AuditActionEnum.RESTORE, resource_type="contact", resource_id=contact.id,
             )
+            await ActivityRepository(self.db).record(
+                organization_id=contact.organization_id, actor_id=actor.id,
+                activity_type=ActivityTypeEnum.CONTACT_RESTORED, contact_id=contact.id,
+                summary=f"Restored by {actor.full_name}",
+            )
             await self.db.commit()
         return await self.get(contact.id, contact.organization_id)
+
+    async def export_csv(self, query: Select, *, actor: User, limit: int = 50_000) -> str:
+        """CSV of the contacts `query` selects (CRM list export, decision 14:
+        the route requires contacts.export). Cells that a spreadsheet would run
+        as a formula are prefixed with a quote."""
+        import csv
+        import io
+
+        columns = [
+            "first_name", "last_name", "email", "phone", "job_title", "department", "seniority", "company",
+            "lifecycle_status", "email_verification_status", "icp_score", "icp_band", "country", "linkedin_url",
+            "owner_email", "source", "last_activity_at", "created_at",
+        ]
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=columns)
+        writer.writeheader()
+        contacts = list(await self.db.scalars(
+            query.options(selectinload(Contact.company)).order_by(Contact.created_at.desc(), Contact.id).limit(limit)
+        ))
+        owners = await self.owners(contacts)
+        for c in contacts:
+            owner = owners.get(c.owner_id) if c.owner_id else None
+            row = {
+                "first_name": c.first_name, "last_name": c.last_name, "email": c.email, "phone": c.phone,
+                "job_title": c.job_title, "department": c.department, "seniority": c.seniority,
+                "company": c.company.name if c.company else None, "lifecycle_status": c.lifecycle_status,
+                "email_verification_status": c.email_verification_status, "icp_score": c.icp_score,
+                "icp_band": c.icp_band, "country": c.country, "linkedin_url": c.linkedin_url,
+                "owner_email": owner.email if owner else None, "source": c.source,
+                "last_activity_at": c.last_activity_at.isoformat() if c.last_activity_at else None,
+                "created_at": c.created_at.isoformat(),
+            }
+            writer.writerow({k: _csv_safe(v) for k, v in row.items()})
+        if contacts:
+            await self.audit_log.record(
+                organization_id=contacts[0].organization_id, actor_id=actor.id, actor_email=actor.email,
+                action=AuditActionEnum.EXPORT, resource_type="contact", changes={"count": len(contacts)},
+            )
+            await self.db.commit()
+        return buffer.getvalue()
+
+    async def audit_history(
+        self, contact: Contact, *, page: int = 1, page_size: int = 50,
+    ) -> tuple[list[AuditLog], int]:
+        """Audit entries for this contact and its company relationships."""
+        from app.models.crm.relationships import ContactCompanyRelationship
+
+        rel_ids = select(ContactCompanyRelationship.id).where(ContactCompanyRelationship.contact_id == contact.id)
+        query = select(AuditLog).where(
+            AuditLog.organization_id == contact.organization_id,
+            or_(
+                (AuditLog.resource_type == "contact") & (AuditLog.resource_id == contact.id),
+                (AuditLog.resource_type == "contact_company_relationship") & (AuditLog.resource_id.in_(rel_ids)),
+            ),
+        )
+        total = await self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
+        rows = await self.db.scalars(
+            query.order_by(AuditLog.created_at.desc(), AuditLog.id).offset((page - 1) * page_size).limit(page_size)
+        )
+        return list(rows), total
+
+    async def _record_update_activities(self, contact: Contact, changes: dict[str, Any], actor: User) -> None:
+        activities = ActivityRepository(self.db)
+        if "owner_id" in changes:
+            owner = await self.db.get(User, contact.owner_id) if contact.owner_id else None
+            owner_name = owner.full_name if owner else None
+            await activities.record(
+                organization_id=contact.organization_id, actor_id=actor.id, activity_type=ActivityTypeEnum.OWNER_CHANGED,
+                contact_id=contact.id, summary=f"Owner changed to {owner_name}" if owner_name else "Owner removed",
+                metadata={"from": changes["owner_id"]["from"], "to": changes["owner_id"]["to"]},
+            )
+        if "lifecycle_status" in changes:
+            await activities.record(
+                organization_id=contact.organization_id, actor_id=actor.id, activity_type=ActivityTypeEnum.STATUS_CHANGED,
+                contact_id=contact.id,
+                summary=f"Lifecycle {changes['lifecycle_status']['from']} → {changes['lifecycle_status']['to']}",
+                metadata=changes["lifecycle_status"],
+            )
+        other = [k for k in changes if k not in ("owner_id", "lifecycle_status")]
+        if other:
+            await activities.record(
+                organization_id=contact.organization_id, actor_id=actor.id, activity_type=ActivityTypeEnum.CONTACT_UPDATED,
+                contact_id=contact.id, summary=f"Updated {', '.join(f.replace('_', ' ') for f in other)}",
+                metadata={"fields": other},
+            )
 
     # ─── Helpers ────────────────────────────────────────────────────────────
 
@@ -347,6 +529,14 @@ def _parse_uuid(raw: str, field: str) -> uuid.UUID:
         return uuid.UUID(str(raw))
     except ValueError:
         raise ValidationError(errors={field: ["Not a valid id."]}) from None
+
+
+def _csv_safe(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def _jsonable(value: Any) -> Any:

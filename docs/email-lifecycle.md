@@ -289,7 +289,7 @@ Per-mailbox IMAP settings live on the mailbox row, not in env — see §2.
   classification and the reply automation are Celery tasks; with only the API
   deployed, no reply is ever fetched. The `inbox` queue must be in the
   worker's `-Q` list:
-  `-Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,celery`
+  `-Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,crm,celery`
 - **`API_BASE_URL` must be public** for open/click tracking to function.
 - **Outbound port 993 (or 143) must be open** from the worker to the mail
   host; managed platforms occasionally restrict egress.

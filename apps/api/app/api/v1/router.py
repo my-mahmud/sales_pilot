@@ -28,6 +28,8 @@ from app.api.v1 import (
     webhooks,
 )
 from app.api.v1 import icp
+from app.api.v1 import crm
+from app.api.v1 import audiences
 
 router = APIRouter()
 router.include_router(auth.router)
@@ -40,6 +42,8 @@ router.include_router(leads.router)
 router.include_router(lead_sources.router)
 router.include_router(companies.router)
 router.include_router(contacts.router)
+router.include_router(crm.router)
+router.include_router(audiences.router)
 router.include_router(ai.router)
 router.include_router(email_templates.router)
 router.include_router(emails.router)

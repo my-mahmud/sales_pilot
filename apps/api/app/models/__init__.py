@@ -29,6 +29,12 @@ from app.models.crm.icp import (  # noqa: F401
     IcpSettings, IcpProfile, IcpScore, IcpDecision, EnrichmentJob, EnrichmentJobItem,
     EnrichmentResult, ResearchSource, FieldConflict,
 )
+from app.models.crm.relationships import (  # noqa: F401
+    ContactCompanyRelationship, DuplicateCandidate, ContactMerge, CrmJob,
+)
+from app.models.crm.audiences import (  # noqa: F401
+    ContactList, ContactListMembership, Segment,
+)
 from app.models.campaigns.models import (  # noqa: F401
     Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
 )

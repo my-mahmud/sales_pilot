@@ -156,6 +156,15 @@ class Settings(BaseSettings):
     enrichment_bulk_max_records: int = 5_000
     icp_rescore_debounce_seconds: int = 30
 
+    # ─── CRM experience + segmentation (CRM Phases 4-5) ───────────────────────
+    # Tests / no-worker local runs: run CRM jobs (duplicate scan, add segment
+    # to list) inside the API process instead of the `crm` Celery queue.
+    crm_jobs_execute_eagerly: bool = False
+    # Most contacts one "add segment to list" job may add (row cap, SEG-07).
+    segment_max_rows: int = 100_000
+    # Segment preview: count is exact; first page is at most this many rows.
+    segment_preview_max_page_size: int = 100
+
     # ─── File uploads (organization/company logos, lead/company attachments) ──
     # "local" writes to `upload_dir` (must be a Docker volume, not
     # container-ephemeral storage, to survive rebuilds) and serves it back via

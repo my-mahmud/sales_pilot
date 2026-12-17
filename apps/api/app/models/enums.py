@@ -137,6 +137,19 @@ class ActivityTypeEnum(str, enum.Enum):
     EMAIL_VERIFICATION_COMPLETED = "email_verification_completed"
     ENRICHMENT_COMPLETED = "enrichment_completed"
     ICP_SCORE_CALCULATED = "icp_score_calculated"
+    # CRM Phase 4: contact timeline (services/crm/activity_service.py)
+    CONTACT_CREATED = "contact_created"
+    CONTACT_UPDATED = "contact_updated"
+    CONTACT_ARCHIVED = "contact_archived"
+    CONTACT_RESTORED = "contact_restored"
+    CONTACT_MERGED = "contact_merged"
+    CONTACT_MERGE_REVERTED = "contact_merge_reverted"
+    CONTACT_UNLINKED = "contact_unlinked"
+    COMPANY_RELATIONSHIP_UPDATED = "company_relationship_updated"
+    MEETING_CANCELLED = "meeting_cancelled"
+    # CRM Phase 5: list membership (services/segments/lists.py)
+    LIST_MEMBER_ADDED = "list_member_added"
+    LIST_MEMBER_REMOVED = "list_member_removed"
 
 
 class CompanySizeEnum(str, enum.Enum):
@@ -452,6 +465,9 @@ class AuditActionEnum(str, enum.Enum):
     API_KEY_CREATED = "api_key_created"
     API_KEY_REVOKED = "api_key_revoked"
     BILLING_CHANGE = "billing_change"
+    # CRM Phase 4
+    MERGE = "merge"
+    MERGE_REVERTED = "merge_reverted"
 
 
 class IntegrationTypeEnum(str, enum.Enum):

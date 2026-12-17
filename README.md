@@ -114,7 +114,7 @@ alembic upgrade head
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 # Worker + scheduler (separate terminals)
-celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,celery
+celery -A app.workers.celery_app worker --loglevel=info -Q ai,research,email,sending,metrics,inbox,meetings,campaigns,analytics,billing,verification,enrichment,crm,celery
 celery -A app.workers.celery_app beat --loglevel=info
 
 # Web
