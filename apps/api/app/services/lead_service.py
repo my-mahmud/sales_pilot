@@ -11,8 +11,6 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.enrichment.provenance import record_manual_edit
-from app.services.icp.triggers import apply_title_rules, records_changed
 from app.core.utils import json_safe as _json_safe
 from app.exceptions.errors import ConflictError, NotFoundError, ValidationError
 from app.models.crm.models import Lead
@@ -25,7 +23,10 @@ from app.repositories.tag_repository import TagRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.leads import BulkLeadActionRequest, LeadCreateRequest, LeadUpdateRequest
 from app.services.crm.acquisition_service import AcquisitionService
+from app.services.crm.company_matching import CompanyMatcher
 from app.services.crm.normalization import normalize_email
+from app.services.enrichment.provenance import record_manual_edit
+from app.services.icp.triggers import apply_title_rules, records_changed
 
 
 class LeadService:
@@ -74,6 +75,10 @@ class LeadService:
                     meta={"existing_lead_id": str(existing[email])},
                 )
             fields["email"] = email
+            if fields.get("company_id") is None:
+                company_id = await CompanyMatcher(self.db, organization_id, actor.id).resolve(fields, email)
+                if company_id is not None:
+                    fields["company_id"] = company_id
             contact_id = await acquisition.find_or_create_contact(
                 organization_id=organization_id, email=email, fields=fields,
                 source=fields.get("source") or "manual", actor_id=actor.id,

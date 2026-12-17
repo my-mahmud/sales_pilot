@@ -133,6 +133,7 @@ Phase 1 passes when:
 | 2026-12-16 | Sheet read via shared link as CSV; many sources per org, each with its own time | Owner |
 | 2026-12-16 | Duplicate email: skip and log; rows without email rejected | Owner |
 | 2026-12-16 | Single entry duplicate email returns 409 (confirmed); single-entry email stays optional | Owner |
+| 2026-12-17 | Ingestion finds or creates the row's company (`services/crm/company_matching.py`): match on website domain, then name; the work-email domain only becomes a new company's domain, never a match key; free-mail domains ignored; rows with no company or website stay B2C. New contacts get the company as primary; existing contacts and companies are never changed by an import | Found in the Phase 4/5 end-to-end check: imports created no companies, so company segments, company timelines and People were empty for imported data |
 | 2026-12-16 | `test_email_sending::test_prior_hard_bounce_suppresses_send` now inserts its same-email lead directly, since the API blocks it | Claude |
 | 2026-12-16 | Per-org advisory lock serializes ingestion (DQ-06) instead of a unique index on `leads`, so existing lead flows that may hold duplicate emails don't break | Claude |
 | 2026-12-16 | `contacts.email` stays NOT NULL until the Contacts screens land; names made nullable now | Claude: ingestion always has an email |

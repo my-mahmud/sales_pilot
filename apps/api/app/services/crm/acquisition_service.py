@@ -7,9 +7,13 @@ For each record:
 2. Duplicate check on the normalized email against live leads in the org
    and against earlier rows of the same batch. Duplicates are skipped and
    reported — the existing lead is never modified.
-3. Create the lead with status `new`, then find-or-create the matching CRM
+3. Find-or-create the row's company (`company_matching.py`: website domain,
+   work-email domain, then name) unless the row has no company columns.
+4. Create the lead with status `new`, then find-or-create the matching CRM
    contact and link it (`leads.contact_id`). Leads and contacts stay
    independent records afterwards (docs/crm/decisions.md, decision 1).
+   A new contact gets the company as its primary relationship; an existing
+   contact's company is never changed by an import.
 
 Concurrency: a per-organization Postgres advisory lock (transaction-scoped)
 serializes ingestion so two imports carrying the same email can't both pass
@@ -21,6 +25,7 @@ The caller owns the transaction: `ingest()` flushes but never commits.
 
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from sqlalchemy import func, select, text
@@ -28,9 +33,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.crm.models import Activity, Contact, Lead
+from app.models.crm.relationships import ContactCompanyRelationship
 from app.models.enums import ActivityTypeEnum, LeadStatusEnum
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.tag_repository import TagRepository
+from app.services.crm.company_matching import CompanyMatcher
 from app.services.crm.normalization import clean_text, is_valid_email, normalize_email, normalize_phone
 
 Outcome = Literal["created", "skipped_duplicate", "failed"]
@@ -141,6 +148,7 @@ class AcquisitionService:
         existing = await self.existing_lead_ids_by_email(organization_id, list(normalized.values()))
         first_row_for_email: dict[str, int] = {}
         created_lead_ids: list[uuid.UUID] = []
+        companies = CompanyMatcher(self.db, organization_id, actor_id)
 
         for index, record in enumerate(records):
             if index in results:
@@ -170,6 +178,7 @@ class AcquisitionService:
                 actor_id=actor_id,
                 import_job_id=import_job_id,
                 source_ref=source_ref,
+                companies=companies,
             )
             created_lead_ids.append(lead.id)
             results[index] = IngestResult(
@@ -194,12 +203,19 @@ class AcquisitionService:
         actor_id: uuid.UUID | None,
         import_job_id: uuid.UUID | None = None,
         source_ref: str | None = None,
+        companies: CompanyMatcher | None = None,
     ) -> tuple[Lead, uuid.UUID]:
         lead_fields = {k: v for k, v in fields.items() if k != "tags"}
         lead_fields["email"] = email
         lead_fields["status"] = LeadStatusEnum.NEW.value
         lead_fields.setdefault("source", source)
         tags = fields.get("tags") or []
+
+        if lead_fields.get("company_id") is None:
+            matcher = companies or CompanyMatcher(self.db, organization_id, actor_id)
+            company_id = await matcher.resolve(lead_fields, email)
+            if company_id is not None:
+                lead_fields["company_id"] = company_id
 
         contact_id = await self.find_or_create_contact(
             organization_id=organization_id, email=email, fields=lead_fields, source=source,
@@ -224,6 +240,10 @@ class AcquisitionService:
         import_job_id: uuid.UUID | None = None,
         source_ref: str | None = None,
     ) -> uuid.UUID:
+        """Insert the contact, or return the live one with this email. A new
+        contact takes `fields["company_id"]` as its primary company (with the
+        matching relationship row); an existing contact is left as it is."""
+        company_id = fields.get("company_id")
         values: dict[str, Any] = {
             "id": uuid.uuid4(),
             "organization_id": organization_id,
@@ -242,6 +262,8 @@ class AcquisitionService:
             if value not in (None, ""):
                 values[key] = str(value)[: Contact.__table__.c[key].type.length]
         values["normalized_phone"] = normalize_phone(values.get("phone"))
+        if company_id is not None:
+            values["company_id"] = company_id
         statement = (
             pg_insert(Contact)
             .values(**values)
@@ -253,6 +275,12 @@ class AcquisitionService:
         )
         created_id = (await self.db.execute(statement)).scalar_one_or_none()
         if created_id is not None:
+            if company_id is not None:
+                self.db.add(ContactCompanyRelationship(
+                    organization_id=organization_id, contact_id=created_id, company_id=company_id,
+                    relationship_type="employee", title=values.get("job_title"), is_primary=True,
+                    started_at=datetime.now(timezone.utc), created_by=actor_id, updated_by=actor_id,
+                ))
             return created_id
         existing_id = await self.db.scalar(
             select(Contact.id).where(

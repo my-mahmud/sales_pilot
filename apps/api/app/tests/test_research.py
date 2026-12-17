@@ -239,7 +239,7 @@ async def test_malformed_json_fails_ai_job_cleanly(db: AsyncSession, client: Asy
 
 async def test_prospect_analysis_without_company_research(client: AsyncClient, eager_research) -> None:
     await register_user(client)
-    lead = await _create_lead(client)  # no linked company
+    lead = await _create_lead(client, company_name=None)  # no company, so no linked company
 
     trigger = await client.post(f"/api/v1/leads/{lead['id']}/research")
     assert trigger.status_code == 200, trigger.text
