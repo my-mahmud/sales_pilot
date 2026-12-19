@@ -22,6 +22,7 @@ export function InboxPageContent(): React.ReactElement {
   const [mailboxId, setMailboxId] = useState<string>(ALL);
   const [campaignId, setCampaignId] = useState<string>(ALL);
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const [unreadOnly, setUnreadOnly] = useState(false);
 
   const { mailboxes } = useSenderMailboxes();
   const { campaigns } = useCampaigns({ page_size: 100 });
@@ -68,7 +69,17 @@ export function InboxPageContent(): React.ReactElement {
 
       <div className="grid h-[calc(100vh-16rem)] min-h-[32rem] grid-cols-1 gap-4 lg:grid-cols-[200px_340px_1fr]">
         <div className="overflow-hidden rounded-lg border border-border bg-card">
-          <InboxTabNav value={tab} onChange={setTab} counts={counts} />
+          <InboxTabNav
+            value={tab}
+            onChange={setTab}
+            counts={counts}
+            unreadOnly={unreadOnly}
+            onUnreadOnlyChange={(next) => {
+              setUnreadOnly(next);
+              // "Show unread" is about replies, which the Sent tab doesn't list.
+              if (next && tab === "sent") setTab("all");
+            }}
+          />
         </div>
         <div className="overflow-hidden rounded-lg border border-border bg-card">
           {tab === "sent" ? (
@@ -87,6 +98,8 @@ export function InboxPageContent(): React.ReactElement {
               campaignId={campaignFilter}
               selectedId={selectedId}
               onSelect={setSelectedId}
+              unreadOnly={unreadOnly}
+              onUnreadOnlyChange={setUnreadOnly}
             />
           )}
         </div>

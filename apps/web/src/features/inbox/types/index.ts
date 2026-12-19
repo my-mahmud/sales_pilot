@@ -48,6 +48,7 @@ export type MessageKind = "reply" | "auto_reply" | "bounce" | "unsubscribe" | "u
 export type MessageFolder = "inbox" | "spam";
 export type BounceType = "hard" | "soft" | "block";
 export type ConversationStatus = "open" | "done" | "snoozed";
+export type ClassificationStatus = "classified" | "pending" | "failed" | "none";
 
 export const INBOX_TABS = ["needs_reply", "all", "sent", "bounces", "unmatched", "spam", "snoozed", "done"] as const;
 export type InboxTab = (typeof INBOX_TABS)[number];
@@ -101,6 +102,10 @@ export interface ThreadItemResponse {
   reply_classification: string | null;
   ai_suggested_action: string | null;
   ai_confidence: number | null;
+  /** Inbound only: where the reply's classification stands. "pending" while an
+   * AI job is queued/running, "failed" once it ended without a label, "none"
+   * when none was attempted, "classified" once a label is set. */
+  classification_status: ClassificationStatus | null;
   /** Inbound: the message kind. Outbound: "manual_reply" for an inbox reply, else null. */
   kind: MessageKind | "manual_reply" | null;
   folder: MessageFolder | null;

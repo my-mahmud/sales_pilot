@@ -16,15 +16,13 @@ export interface UseConversationReturn {
   refetch: () => void;
 }
 
-/** The most recent inbound message still has `reply_classification: null` —
- * AI classification (module 09, now module 13's `reply_agent` graph) is
- * still in flight for it. There's no job id surfaced on `Message` to drive
- * `AgentStepTimeline` here, so this just tells the view to keep polling and
- * show a lightweight "Classifying reply…" indicator instead of the full
- * step-by-step timeline Research/Email Generation get. */
+/** An inbound reply whose AI classification job is still queued or running.
+ * Poll only then: a failed job never produces a label, so polling on
+ * "label is null" alone would refetch every 2s forever. */
 function hasPendingClassification(conversation: ConversationDetailResponse | undefined): boolean {
-  const latestInbound = [...(conversation?.items ?? [])].reverse().find((item) => item.direction === "inbound");
-  return Boolean(latestInbound && latestInbound.reply_classification === null);
+  return (conversation?.items ?? []).some(
+    (item) => item.direction === "inbound" && item.classification_status === "pending",
+  );
 }
 
 export function useConversation(conversationId: string | undefined): UseConversationReturn {
@@ -58,6 +56,7 @@ export function useMarkConversationRead(): UseMarkConversationReadReturn {
     onSuccess: (conversation) => {
       queryClient.setQueryData(CONVERSATION_QUERY_KEY(conversation.id), conversation);
       void queryClient.invalidateQueries({ queryKey: ["inbox", "conversations"] });
+      void queryClient.invalidateQueries({ queryKey: ["inbox", "counts"] });
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
   });

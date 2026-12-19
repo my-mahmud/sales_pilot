@@ -51,7 +51,12 @@ class ThreadItemResponse(BaseModel):
     reply_classification: str | None = None
     ai_suggested_action: str | None = None
     ai_confidence: float | None = None
-    # Inbound only.
+    # Inbound only. Where the reply's AI classification stands, so the UI can
+    # tell "still working" from "gave up": "classified" (a label is set, by AI
+    # or a person), "pending" (a classify job is queued or running),
+    # "failed" (the job ended without a label) or "none" (never attempted —
+    # bounces, unmatched mail). Null on outbound items.
+    classification_status: str | None = None
     kind: str | None = None
     folder: str | None = None
     bounce_type: str | None = None

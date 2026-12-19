@@ -84,7 +84,23 @@ def _email_thread_item(email: Email) -> ThreadItemResponse:
     )
 
 
-def _message_thread_item(message: Message) -> ThreadItemResponse:
+_PENDING_JOB_STATUSES = {"pending", "running", "retrying"}
+
+
+def classification_status(message: Message, latest_job_status: str | None) -> str:
+    """See `ThreadItemResponse.classification_status`. `latest_job_status` is
+    the status of the newest `classify_reply` job for this message, if any."""
+    if message.reply_classification is not None:
+        return "classified"
+    if latest_job_status is None:
+        return "none"
+    if latest_job_status in _PENDING_JOB_STATUSES:
+        return "pending"
+    # failed / cancelled, or completed without producing a usable label.
+    return "failed"
+
+
+def _message_thread_item(message: Message, latest_job_status: str | None) -> ThreadItemResponse:
     return ThreadItemResponse(
         id=str(message.id), direction="inbound",
         from_email=message.from_email, from_name=message.from_name, to_email=None,
@@ -92,14 +108,23 @@ def _message_thread_item(message: Message) -> ThreadItemResponse:
         occurred_at=message.received_at, is_read=message.is_read,
         reply_classification=_ev(message.reply_classification),
         ai_suggested_action=message.ai_suggested_action, ai_confidence=message.ai_confidence,
+        classification_status=classification_status(message, latest_job_status),
         kind=message.kind, folder=message.folder,
         bounce_type=message.bounce_type, bounce_status_code=message.bounce_status_code,
     )
 
 
-def serialize_conversation_detail(conversation: Conversation) -> ConversationDetailResponse:
+def serialize_conversation_detail(
+    conversation: Conversation, classify_jobs: dict | None = None
+) -> ConversationDetailResponse:
+    """`classify_jobs` maps message id -> status of its newest `classify_reply`
+    AI job (see `latest_classify_job_statuses`); omitted, every unlabelled
+    reply reads as "none"."""
     lead = conversation.lead
-    items = [_email_thread_item(e) for e in conversation.emails] + [_message_thread_item(m) for m in conversation.messages]
+    jobs = classify_jobs or {}
+    items = [_email_thread_item(e) for e in conversation.emails] + [
+        _message_thread_item(m, jobs.get(m.id)) for m in conversation.messages
+    ]
     items.sort(key=lambda item: item.occurred_at)
     return ConversationDetailResponse(
         id=str(conversation.id),

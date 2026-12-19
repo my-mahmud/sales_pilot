@@ -6,11 +6,14 @@ conversations, not a distinct RBAC resource."""
 import uuid
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import require_permission
 from app.database.session import get_db
 from app.exceptions.errors import ValidationError
+from app.models.ai.models import AIJob
+from app.models.communication.models import Conversation
 from app.models.enums import ReplyClassificationEnum
 from app.models.identity.models import User
 from app.repositories.conversation_repository import ConversationRepository
@@ -36,6 +39,30 @@ from app.services.communication.inbound_email_service import InboundEmailService
 from app.services.communication.inbox_actions_service import InboxActionsService
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
+
+
+async def latest_classify_job_statuses(db: AsyncSession, conversation: Conversation) -> dict[uuid.UUID, str]:
+    """Newest `classify_reply` job status per unlabelled inbound message, so
+    the thread can say "classifying" vs "couldn't classify" truthfully."""
+    ids = [m.id for m in conversation.messages if m.reply_classification is None]
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(AIJob.entity_id, AIJob.status)
+        .where(
+            AIJob.organization_id == conversation.organization_id,
+            AIJob.job_type == "classify_reply",
+            AIJob.entity_type == "message",
+            AIJob.entity_id.in_(ids),
+        )
+        .order_by(AIJob.created_at.asc())
+    )
+    # Ascending order: later rows overwrite earlier ones, leaving the newest.
+    return {entity_id: getattr(status, "value", status) for entity_id, status in rows}
+
+
+async def _detail(db: AsyncSession, conversation: Conversation) -> ConversationDetailResponse:
+    return serialize_conversation_detail(conversation, await latest_classify_job_statuses(db, conversation))
 
 # NOTE ON ROUTE ORDER: /conversations (static) is declared before the
 # /conversations/{conversation_id} family below, matching every other
@@ -113,7 +140,7 @@ async def get_conversation(
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[ConversationDetailResponse]:
     conversation = await InboundEmailService(db).require_conversation(conversation_id, user.organization_id)
-    return ApiResponse(data=serialize_conversation_detail(conversation))
+    return ApiResponse(data=await _detail(db, conversation))
 
 
 @router.patch("/conversations/{conversation_id}/read", response_model=ApiResponse[ConversationDetailResponse])
@@ -126,7 +153,7 @@ async def mark_conversation_read(
     conversation = await InboundEmailService(db).mark_conversation_read(
         user.organization_id, conversation_id, is_read=payload.is_read
     )
-    return ApiResponse(data=serialize_conversation_detail(conversation), message="Conversation updated.")
+    return ApiResponse(data=await _detail(db, conversation), message="Conversation updated.")
 
 
 @router.post("/conversations/{conversation_id}/reply", response_model=ApiResponse[ConversationDetailResponse])
@@ -148,7 +175,7 @@ async def reply_to_conversation(
     db.expire_all()
     conversation = await InboundEmailService(db).require_conversation(conversation_id, organization_id)
     message = "Reply sent." if status_after == "sent" else f"Reply {status_after}."
-    return ApiResponse(data=serialize_conversation_detail(conversation), message=message)
+    return ApiResponse(data=await _detail(db, conversation), message=message)
 
 
 @router.patch("/conversations/{conversation_id}", response_model=ApiResponse[ConversationDetailResponse])
@@ -162,7 +189,7 @@ async def update_conversation(
         user.organization_id, conversation_id, status=payload.status,
         snoozed_until=payload.snoozed_until, actor=user,
     )
-    return ApiResponse(data=serialize_conversation_detail(conversation), message="Conversation updated.")
+    return ApiResponse(data=await _detail(db, conversation), message="Conversation updated.")
 
 
 @router.post("/conversations/{conversation_id}/link-lead", response_model=ApiResponse[ConversationDetailResponse])
@@ -179,7 +206,7 @@ async def link_conversation_to_lead(
     conversation = await InboxActionsService(db).link_lead(
         user.organization_id, conversation_id, lead_id=lead_id, actor=user
     )
-    return ApiResponse(data=serialize_conversation_detail(conversation), message="Conversation linked.")
+    return ApiResponse(data=await _detail(db, conversation), message="Conversation linked.")
 
 
 @router.get("/messages/{message_id}", response_model=ApiResponse[MessageResponse])

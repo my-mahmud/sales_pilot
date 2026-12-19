@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  AlertTriangle,
   CheckCheck,
   Clock,
   type IconComponent,
@@ -33,9 +32,17 @@ export interface InboxTabNavProps {
   value: InboxTab;
   onChange: (tab: InboxTab) => void;
   counts: InboxCountsResponse | undefined;
+  unreadOnly: boolean;
+  onUnreadOnlyChange: (unreadOnly: boolean) => void;
 }
 
-export function InboxTabNav({ value, onChange, counts }: InboxTabNavProps): React.ReactElement {
+export function InboxTabNav({
+  value,
+  onChange,
+  counts,
+  unreadOnly,
+  onUnreadOnlyChange,
+}: InboxTabNavProps): React.ReactElement {
   return (
     <nav aria-label="Inbox folders" className="flex gap-1 overflow-x-auto p-2 lg:flex-col lg:overflow-visible">
       {INBOX_TABS.map((tab) => {
@@ -69,11 +76,24 @@ export function InboxTabNav({ value, onChange, counts }: InboxTabNavProps): Reac
           </button>
         );
       })}
-      {counts && counts.unread > 0 && (
-        <p className="hidden items-center gap-1.5 px-3 pt-3 text-caption text-muted-foreground lg:flex">
-          <AlertTriangle className="size-3.5" />
-          {counts.unread} unread
-        </p>
+      {counts && (counts.unread > 0 || unreadOnly) && (
+        <button
+          type="button"
+          onClick={() => onUnreadOnlyChange(!unreadOnly)}
+          aria-pressed={unreadOnly}
+          className={cn(
+            "mt-2 hidden items-center gap-2 rounded-md border px-3 py-2 text-left text-body-sm transition-colors lg:flex",
+            unreadOnly
+              ? "border-primary/40 bg-primary/10 text-foreground"
+              : "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground",
+          )}
+        >
+          <span className="size-2.5 shrink-0 rounded-full bg-primary" aria-hidden />
+          <span className="flex-1">
+            {unreadOnly ? "Showing unread" : `${counts.unread} unread`}
+          </span>
+          <span className="text-caption text-muted-foreground">{unreadOnly ? "Clear" : "Show"}</span>
+        </button>
       )}
     </nav>
   );
