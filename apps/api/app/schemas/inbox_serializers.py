@@ -33,9 +33,26 @@ def _latest_activity(conversation: Conversation) -> tuple[str, str | None, str |
     return direction, snippet, classification, confidence
 
 
+def _state_fields(conversation: Conversation) -> dict:
+    lead = conversation.lead
+    return {
+        "status": conversation.status or "open",
+        "snoozed_until": conversation.snoozed_until,
+        "needs_reply": bool(conversation.needs_reply),
+        "mailbox_id": str(conversation.mailbox_id) if conversation.mailbox_id else None,
+        "campaign_id": str(conversation.campaign_id) if conversation.campaign_id else None,
+        "lead_email": lead.email if lead else None,
+    }
+
+
+def _latest_inbound(conversation: Conversation) -> Message | None:
+    return max(conversation.messages, key=lambda m: m.received_at, default=None)
+
+
 def serialize_conversation_list_item(conversation: Conversation) -> ConversationListItemResponse:
     lead = conversation.lead
     latest = _latest_activity(conversation)
+    latest_inbound = _latest_inbound(conversation)
     unread_count = sum(1 for m in conversation.messages if not m.is_read)
     return ConversationListItemResponse(
         id=str(conversation.id),
@@ -49,13 +66,17 @@ def serialize_conversation_list_item(conversation: Conversation) -> Conversation
         latest_direction=latest[0] if latest else None,
         latest_classification=latest[2] if latest else None,
         latest_confidence=latest[3] if latest else None,
+        latest_kind=latest_inbound.kind if latest_inbound else None,
+        latest_folder=latest_inbound.folder if latest_inbound else None,
         unread_count=unread_count,
+        **_state_fields(conversation),
+        last_inbound_at=conversation.last_inbound_at,
     )
 
 
 def _email_thread_item(email: Email) -> ThreadItemResponse:
     return ThreadItemResponse(
-        id=str(email.id), direction="outbound",
+        id=str(email.id), direction="outbound", kind=email.source or None,
         from_email=email.from_email, from_name=email.from_name, to_email=email.to_email,
         subject=email.subject, body_html=email.body_html, body_text=email.body_text,
         occurred_at=email.sent_at or email.created_at,
@@ -71,6 +92,8 @@ def _message_thread_item(message: Message) -> ThreadItemResponse:
         occurred_at=message.received_at, is_read=message.is_read,
         reply_classification=_ev(message.reply_classification),
         ai_suggested_action=message.ai_suggested_action, ai_confidence=message.ai_confidence,
+        kind=message.kind, folder=message.folder,
+        bounce_type=message.bounce_type, bounce_status_code=message.bounce_status_code,
     )
 
 
@@ -86,6 +109,8 @@ def serialize_conversation_detail(conversation: Conversation) -> ConversationDet
         subject=conversation.subject,
         is_active=conversation.is_active,
         items=items,
+        lead_status=_ev(lead.status) if lead else None,
+        **_state_fields(conversation),
     )
 
 
@@ -106,4 +131,10 @@ def serialize_message(message: Message) -> MessageResponse:
         ai_suggested_action=message.ai_suggested_action,
         ai_confidence=message.ai_confidence,
         ai_classified_at=message.ai_classified_at,
+        kind=message.kind,
+        folder=message.folder,
+        mailbox_id=str(message.mailbox_id) if message.mailbox_id else None,
+        bounce_type=message.bounce_type,
+        bounce_status_code=message.bounce_status_code,
+        bounce_recipient=message.bounce_recipient,
     )

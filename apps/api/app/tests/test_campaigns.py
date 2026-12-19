@@ -109,7 +109,10 @@ async def _create_campaign(client: AsyncClient, **overrides) -> dict:
         "name": f"Campaign {uuid.uuid4().hex[:8]}", "goal": "Book demos",
         "send_days": ["monday", "tuesday", "wednesday", "thursday", "friday"],
         "send_start_hour": 0, "send_end_hour": 23, "daily_send_limit": 50,
-        "requires_approval": True, **overrides,
+        "requires_approval": True, 
+        # These tests are about scheduling, not audience rules: the leads
+        # they create are never verified.
+        "audience_rules": {"require_verified": False}, **overrides,
     }
     response = await client.post("/api/v1/campaigns", json=payload)
     assert response.status_code == 201, response.text

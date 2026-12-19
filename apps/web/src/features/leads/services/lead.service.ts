@@ -346,7 +346,14 @@ export async function getEmailTimeline(emailId: string, signal?: AbortSignal): P
 }
 
 export async function getEmailOutbox(
-  query: { status?: string[]; search?: string; page?: number; page_size?: number } = {},
+  query: {
+    status?: string[];
+    search?: string;
+    mailbox_id?: string;
+    campaign_id?: string;
+    page?: number;
+    page_size?: number;
+  } = {},
   signal?: AbortSignal,
 ): Promise<{ emails: OutboxEmailResponse[]; meta: PaginationMeta }> {
   const { data } = await apiClient.get<ApiResponse<OutboxEmailResponse[]>>("/emails/outbox", {

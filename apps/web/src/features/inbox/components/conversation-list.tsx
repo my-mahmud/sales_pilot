@@ -1,6 +1,6 @@
 "use client";
 
-import { formatDistanceToNow } from "date-fns";
+import { format, formatDistanceToNow } from "date-fns";
 import { useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -22,20 +22,40 @@ import { useOrganizationMembers } from "@/features/organizations/hooks/use-organ
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { cn, getInitials } from "@/lib/utils";
 import { useConversations } from "../hooks/use-conversations";
-import { REPLY_CLASSIFICATION_CHOICES, REPLY_CLASSIFICATION_LABELS } from "../types";
+import { type InboxTab, REPLY_CLASSIFICATION_CHOICES, REPLY_CLASSIFICATION_LABELS } from "../types";
 import { ClassificationBadge } from "./classification-badge";
+import { MessageKindBadge } from "./message-kind-badge";
 
 const CLASSIFICATION_OPTIONS: MultiSelectOption[] = REPLY_CLASSIFICATION_CHOICES.map((choice) => ({
   value: choice,
   label: REPLY_CLASSIFICATION_LABELS[choice],
 }));
 
+const EMPTY_COPY: Partial<Record<InboxTab, { title: string; description: string }>> = {
+  needs_reply: { title: "All caught up", description: "Every reply from a lead has been answered or marked done." },
+  bounces: { title: "No bounces", description: "Bounce notices and out-of-office replies show up here." },
+  unmatched: { title: "Nothing unmatched", description: "Mail from senders that don't match a lead shows up here." },
+  spam: { title: "Spam folder is clear", description: "Replies found in a mailbox's Spam folder show up here." },
+  snoozed: { title: "Nothing snoozed", description: "Snoozed conversations come back when their time is up." },
+  done: { title: "Nothing done yet", description: "Conversations you mark as done move here." },
+};
+
 export interface ConversationListProps {
+  /** Which inbox tab to list (the parent remounts this list when it changes). */
+  tab: Exclude<InboxTab, "sent">;
+  mailboxId?: string;
+  campaignId?: string;
   selectedId: string | undefined;
   onSelect: (conversationId: string) => void;
 }
 
-export function ConversationList({ selectedId, onSelect }: ConversationListProps): React.ReactElement {
+export function ConversationList({
+  tab,
+  mailboxId,
+  campaignId,
+  selectedId,
+  onSelect,
+}: ConversationListProps): React.ReactElement {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search, 350);
   const [classificationFilter, setClassificationFilter] = useState<string[]>([]);
@@ -46,6 +66,9 @@ export function ConversationList({ selectedId, onSelect }: ConversationListProps
 
   const query = useMemo(
     () => ({
+      tab,
+      mailbox_id: mailboxId,
+      campaign_id: campaignId,
       search: debouncedSearch || undefined,
       classification: classificationFilter.length ? classificationFilter : undefined,
       unread_only: unreadOnly || undefined,
@@ -53,11 +76,15 @@ export function ConversationList({ selectedId, onSelect }: ConversationListProps
       page,
       page_size: 25,
     }),
-    [debouncedSearch, classificationFilter, unreadOnly, ownerId, page],
+    [tab, mailboxId, campaignId, debouncedSearch, classificationFilter, unreadOnly, ownerId, page],
   );
 
   const { conversations, meta, isLoading } = useConversations(query);
   const pageCount = Math.max(Math.ceil(meta.total / meta.page_size), 1);
+  const emptyCopy = EMPTY_COPY[tab] ?? {
+    title: "No conversations",
+    description: "Replies from your leads will show up here once they come in.",
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -124,8 +151,8 @@ export function ConversationList({ selectedId, onSelect }: ConversationListProps
         ) : conversations.length === 0 ? (
           <EmptyState
             icon={MessagesSquare}
-            title="No conversations"
-            description="Replies from your leads will show up here once they come in."
+            title={emptyCopy.title}
+            description={emptyCopy.description}
             className="m-3 min-h-40 border-none"
           />
         ) : (
@@ -152,17 +179,34 @@ export function ConversationList({ selectedId, onSelect }: ConversationListProps
                         {conversation.lead_full_name}
                       </span>
                     </div>
-                    {conversation.unread_count > 0 && (
-                      <span className="flex size-2 shrink-0 rounded-full bg-primary" aria-label="Unread" />
-                    )}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {conversation.needs_reply && conversation.status === "open" && tab !== "needs_reply" && (
+                        <span className="text-caption font-medium text-primary">Needs reply</span>
+                      )}
+                      {conversation.unread_count > 0 && (
+                        <span className="flex size-2 rounded-full bg-primary" aria-label="Unread" />
+                      )}
+                    </div>
                   </div>
+                  {conversation.subject && (
+                    <p className="truncate text-caption text-foreground/80">{conversation.subject}</p>
+                  )}
                   {conversation.latest_snippet && (
                     <p className="truncate text-body-sm text-muted-foreground">{conversation.latest_snippet}</p>
                   )}
                   <div className="flex items-center justify-between gap-2">
-                    <ClassificationBadge classification={conversation.latest_classification} />
-                    {conversation.last_message_at && (
-                      <span className="text-caption text-muted-foreground">
+                    <span className="flex min-w-0 flex-wrap items-center gap-1">
+                      <MessageKindBadge kind={conversation.latest_kind} folder={conversation.latest_folder} />
+                      {conversation.latest_kind !== "bounce" && (
+                        <ClassificationBadge classification={conversation.latest_classification} />
+                      )}
+                    </span>
+                    {conversation.status === "snoozed" && conversation.snoozed_until ? (
+                      <span className="shrink-0 text-caption text-muted-foreground">
+                        until {format(new Date(conversation.snoozed_until), "MMM d, HH:mm")}
+                      </span>
+                    ) : conversation.last_message_at && (
+                      <span className="shrink-0 text-caption text-muted-foreground">
                         {formatDistanceToNow(new Date(conversation.last_message_at), { addSuffix: true })}
                       </span>
                     )}

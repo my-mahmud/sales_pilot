@@ -307,12 +307,22 @@ class EmailRepository:
         *,
         status: list[str] | None = None,
         search: str | None = None,
+        mailbox_id: uuid.UUID | None = None,
+        campaign_id: uuid.UUID | None = None,
         page: int = 1,
         page_size: int = 25,
     ) -> tuple[list[Email], int]:
         conditions = [Email.organization_id == organization_id]
         if status:
             conditions.append(Email.current_status.in_(status))
+        if mailbox_id is not None:
+            conditions.append(self._mailbox_filter(mailbox_id))
+        if campaign_id is not None:
+            from app.models.campaigns.models import CampaignLead
+
+            conditions.append(
+                Email.campaign_lead_id.in_(select(CampaignLead.id).where(CampaignLead.campaign_id == campaign_id))
+            )
         if search:
             like = f"%{search.strip().lower()}%"
             conditions.append(

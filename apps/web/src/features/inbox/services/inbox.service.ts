@@ -4,8 +4,11 @@ import type {
   ConversationDetailResponse,
   ConversationListItemResponse,
   ConversationsQuery,
+  InboxCountsResponse,
+  InboxReplyRequest,
   MessageResponse,
   PaginationMeta,
+  UpdateConversationRequest,
 } from "../types";
 
 export async function getConversations(
@@ -72,6 +75,51 @@ export async function getLeadConversations(
   return data.data ?? [];
 }
 
+export async function getInboxCounts(
+  query: { mailbox_id?: string; campaign_id?: string } = {},
+  signal?: AbortSignal,
+): Promise<InboxCountsResponse> {
+  const { data } = await apiClient.get<ApiResponse<InboxCountsResponse>>("/inbox/counts", { params: query, signal });
+  if (!data.data) throw new Error("Failed to load inbox counts.");
+  return data.data;
+}
+
+export async function replyToConversation(
+  conversationId: string,
+  payload: InboxReplyRequest,
+): Promise<ConversationDetailResponse> {
+  const { data } = await apiClient.post<ApiResponse<ConversationDetailResponse>>(
+    `/inbox/conversations/${conversationId}/reply`,
+    payload,
+  );
+  if (!data.data) throw new Error("Failed to send reply.");
+  return data.data;
+}
+
+export async function updateConversation(
+  conversationId: string,
+  payload: UpdateConversationRequest,
+): Promise<ConversationDetailResponse> {
+  const { data } = await apiClient.patch<ApiResponse<ConversationDetailResponse>>(
+    `/inbox/conversations/${conversationId}`,
+    payload,
+  );
+  if (!data.data) throw new Error("Failed to update conversation.");
+  return data.data;
+}
+
+export async function linkConversationToLead(
+  conversationId: string,
+  leadId: string,
+): Promise<ConversationDetailResponse> {
+  const { data } = await apiClient.post<ApiResponse<ConversationDetailResponse>>(
+    `/inbox/conversations/${conversationId}/link-lead`,
+    { lead_id: leadId },
+  );
+  if (!data.data) throw new Error("Failed to link conversation.");
+  return data.data;
+}
+
 export const inboxService = {
   getConversations,
   getConversation,
@@ -79,4 +127,8 @@ export const inboxService = {
   getMessage,
   reclassifyMessage,
   getLeadConversations,
+  getInboxCounts,
+  replyToConversation,
+  updateConversation,
+  linkConversationToLead,
 };

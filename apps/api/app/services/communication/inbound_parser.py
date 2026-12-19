@@ -24,6 +24,23 @@ from app.exceptions.errors import ValidationError
 
 
 @dataclass
+class BounceInfo:
+    """What a delivery-failure notification says about the message it
+    returned. Every field is optional because non-standard bounces (plain
+    text from an old MTA) carry only some of them."""
+
+    # "hard" — the address does not exist or is disabled: suppress it.
+    # "soft" — temporary (mailbox full, delayed, server busy): keep it.
+    # "block" — the receiving server refused *us* (policy, reputation,
+    #   spam filter), which says nothing about the address itself.
+    bounce_type: str
+    status_code: str | None = None
+    recipient: str | None = None
+    original_message_id: str | None = None
+    diagnostic: str | None = None
+
+
+@dataclass
 class ParsedInboundEmail:
     from_email: str
     from_name: str | None
@@ -39,10 +56,19 @@ class ParsedInboundEmail:
     # fall back through. Defaulted so the existing provider parsers below
     # (and any test constructing this directly) keep working unchanged.
     references: list[str] = field(default_factory=list)
-    # Set when the sending side can be identified as an automated bounce or
-    # vacation responder rather than the prospect themselves — see
-    # `_detect_auto_response`.
+    # Set when the message is a vacation / out-of-office responder rather
+    # than the prospect themselves — see `_detect_auto_response`.
     auto_response_type: str | None = None
+    # Set when the message is a delivery-failure notification (DSN) — see
+    # `_detect_bounce`. A bounce is never an auto-reply and vice versa.
+    bounce: BounceInfo | None = None
+    # Machine-generated mail that is neither a bounce nor an auto-reply:
+    # newsletters, notifications, `noreply@` senders. Never a prospect
+    # speaking, so it must never create a lead or a conversation.
+    is_automated: bool = False
+    # Raw text searched for a warmup tool's tag (subject + full body,
+    # quotes included, because tools put the tag anywhere).
+    raw_search_text: str = ""
 
 
 def _parse_generic(payload: dict) -> ParsedInboundEmail:
@@ -101,15 +127,44 @@ _QUOTE_BOUNDARY_PATTERNS = (
     re.compile(r"^\s*Sent from my \w+", re.IGNORECASE),
 )
 
-# Headers that identify machine-generated mail. RFC 3834 (`Auto-Submitted`)
-# is the standard; the `X-Auto*` family is what Exchange/Google actually
-# send for out-of-office replies.
+# Headers that identify a vacation / out-of-office responder. RFC 3834
+# (`Auto-Submitted: auto-replied`) is the standard; the `X-Auto*` family is
+# what Exchange and older systems actually send.
 _AUTO_RESPONSE_HEADERS = (
-    ("auto-submitted", lambda v: v.lower() != "no"),
+    ("auto-submitted", lambda v: v.lower().startswith("auto-replied")),
     ("x-autoreply", lambda v: True),
     ("x-autorespond", lambda v: True),
-    ("precedence", lambda v: v.lower() in {"auto_reply", "bulk", "junk"}),
+    ("x-autoreply-from", lambda v: True),
+    ("precedence", lambda v: v.lower() == "auto_reply"),
 )
+
+# Subjects of out-of-office replies from clients that send no header at all.
+_AUTO_REPLY_SUBJECT_RE = re.compile(
+    r"^\s*(automatic reply|auto[- ]?reply|autoreply|auto[- ]?response|out of (the )?office|"
+    r"ooo\b|away from (the )?office|on vacation|on leave|on holiday|abwesenheit|"
+    r"r[ée]ponse automatique|respuesta autom[aá]tica|risposta automatica)",
+    re.IGNORECASE,
+)
+
+# Senders that are machines, by local part.
+_AUTOMATED_LOCAL_PARTS = {
+    "noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply",
+    "notifications", "notification", "notify", "alerts", "alert", "newsletter", "news",
+    "mailer-daemon", "postmaster", "bounce", "bounces",
+}
+_BOUNCE_LOCAL_PARTS = {"mailer-daemon", "postmaster"}
+
+# Subjects of bounces from servers that don't send a proper DSN.
+_BOUNCE_SUBJECT_RE = re.compile(
+    r"(undeliver|undelivered|delivery status notification|delivery (has )?failed|"
+    r"failure notice|mail delivery (failed|failure|subsystem)|returned mail|"
+    r"could not be delivered|delivery failure|non[- ]?delivery)",
+    re.IGNORECASE,
+)
+
+# An enhanced status code (RFC 3463), e.g. 5.1.1.
+_STATUS_CODE_RE = re.compile(r"\b([245])\.(\d{1,3})\.(\d{1,3})\b")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
 def _decode(raw: str | None) -> str | None:
@@ -187,16 +242,198 @@ def strip_quoted_reply(body: str) -> str:
     return body.strip()
 
 
-def _detect_auto_response(message: Message) -> str | None:
+_UNSUBSCRIBE_REPLY_RE = re.compile(
+    r"\b(unsubscribe|remove me|take me off|stop (emailing|e-mailing|contacting|sending)|"
+    r"do not (email|contact)|don'?t (email|contact) me|opt[- ]?out|not interested,? (please )?remove)\b",
+    re.IGNORECASE,
+)
+
+
+def looks_like_unsubscribe(body: str) -> bool:
+    """A short reply whose main point is "stop emailing me". Only short
+    replies count: a long message that mentions "unsubscribe" in passing
+    ("I'll unsubscribe from the other tool and switch to you") is a real
+    reply and goes to the AI classifier instead."""
+    text = (body or "").strip()
+    if not text or len(text) > 300:
+        return False
+    return bool(_UNSUBSCRIBE_REPLY_RE.search(text))
+
+
+def _detect_auto_response(message: Message, subject: str | None) -> str | None:
+    """'out_of_office' when the message is a vacation responder, else None.
+
+    A null `Return-Path` is deliberately NOT used as a signal here: RFC 3834
+    tells auto-responders to send from the null path too, so it can't tell
+    an out-of-office from a bounce. Bounces are detected by `_detect_bounce`
+    from their DSN structure instead."""
     for header_name, is_auto in _AUTO_RESPONSE_HEADERS:
         value = message.get(header_name)
         if value and is_auto(str(value)):
-            return str(value).strip().lower()
-    # A null Return-Path is how bounce notifications are addressed; treating
-    # one as a prospect reply would mark a dead address as engaged.
-    if (message.get("Return-Path") or "").strip() in {"<>", ""} and message.get("Return-Path") is not None:
-        return "bounce"
+            return "out_of_office"
+    if subject and _AUTO_REPLY_SUBJECT_RE.match(subject):
+        return "out_of_office"
     return None
+
+
+def _local_part(address: str) -> str:
+    return address.split("@", 1)[0].lower() if "@" in address else address.lower()
+
+
+def _detect_automated(message: Message, from_email: str) -> bool:
+    """Newsletters, notifications and `noreply@` senders."""
+    if message.get("List-Unsubscribe") or message.get("List-Id"):
+        return True
+    precedence = str(message.get("Precedence") or "").strip().lower()
+    if precedence in {"bulk", "junk", "list"}:
+        return True
+    auto_submitted = str(message.get("Auto-Submitted") or "").strip().lower()
+    if auto_submitted.startswith("auto-generated") or auto_submitted.startswith("auto-notified"):
+        return True
+    return _local_part(from_email) in _AUTOMATED_LOCAL_PARTS
+
+
+def classify_status_code(status_code: str | None, *, action: str | None = None, text: str = "") -> str:
+    """Maps an RFC 3463 enhanced status code to hard / soft / block.
+
+    - 5.1.x (bad address / mailbox), 5.2.1 (disabled) → hard
+    - 5.7.x (policy, authentication, spam/reputation) → block
+    - 5.2.2 (mailbox full), 5.3.x / 5.4.x (system, routing), 4.x.x → soft
+    - `Action: delayed` is never final → soft
+    Without a code, wording decides; unknown wording is soft, because
+    suppressing a live address on a guess is worse than retrying once."""
+    if action and action.strip().lower() in {"delayed", "relayed", "expanded", "delivered"}:
+        return "soft"
+    if status_code:
+        klass, subject, detail = status_code.split(".")
+        if klass == "4":
+            return "soft"
+        if klass == "5":
+            if subject == "1":
+                return "hard"
+            if subject == "2" and detail == "1":
+                return "hard"
+            if subject == "7":
+                return "block"
+            return "soft"
+    lowered = text.lower()
+    if any(p in lowered for p in (
+        "does not exist", "doesn't exist", "no such user", "user unknown", "unknown user",
+        "address not found", "account has been disabled", "account is disabled",
+        "mailbox unavailable", "recipient address rejected", "invalid recipient",
+        "no mailbox here", "address couldn't be found", "address could not be found",
+    )):
+        return "hard"
+    if any(p in lowered for p in ("spam", "blocked", "blacklist", "blocklist", "policy", "reputation")):
+        return "block"
+    return "soft"
+
+
+def _header_block_value(block: Message, name: str) -> str | None:
+    value = block.get(name)
+    return str(value).strip() if value else None
+
+
+def _address_from_dsn_field(value: str | None) -> str | None:
+    """`Final-Recipient: rfc822; jane@acme.com` → `jane@acme.com`."""
+    if not value:
+        return None
+    _, _, address = value.partition(";")
+    address = (address or value).strip().strip("<>").lower()
+    return address or None
+
+
+def _message_id_from_attached(part: Message) -> str | None:
+    """The Message-ID of the returned original, from an attached
+    `message/rfc822` or `text/rfc822-headers` part."""
+    content_type = part.get_content_type()
+    if content_type == "message/rfc822":
+        payload = part.get_payload()
+        inner = payload[0] if isinstance(payload, list) and payload else None
+        if isinstance(inner, Message):
+            return _first_message_id(inner.get("Message-ID"))
+    if content_type == "text/rfc822-headers":
+        headers = message_from_bytes(part.get_payload(decode=True) or b"")
+        return _first_message_id(headers.get("Message-ID"))
+    return None
+
+
+def _detect_bounce(message: Message, from_email: str, subject: str | None, text_body: str) -> BounceInfo | None:
+    """A delivery-failure notification, parsed.
+
+    Standard DSNs (RFC 3464: `multipart/report; report-type=delivery-status`,
+    which Gmail, Microsoft and every modern MTA send) carry machine-readable
+    `Final-Recipient`, `Action` and `Status` fields plus the returned
+    original's headers. Older servers send plain text from `mailer-daemon@`;
+    for those the same facts are pulled out of the wording as best they can."""
+    is_report = (
+        message.get_content_type() == "multipart/report"
+        and (message.get_param("report-type") or "").lower() == "delivery-status"
+    )
+    from_bounce_sender = _local_part(from_email) in _BOUNCE_LOCAL_PARTS
+    if not is_report and not (from_bounce_sender and subject and _BOUNCE_SUBJECT_RE.search(subject)):
+        return None
+
+    status_code: str | None = None
+    recipient: str | None = None
+    action: str | None = None
+    diagnostic: str | None = None
+    original_message_id: str | None = None
+
+    if message.is_multipart():
+        for part in message.walk():
+            content_type = part.get_content_type()
+            if content_type == "message/delivery-status":
+                # The stdlib parses each per-recipient block of a DSN as its
+                # own header-only Message in the payload list.
+                blocks = part.get_payload()
+                if not isinstance(blocks, list):
+                    blocks = [blocks]
+                for block in blocks:
+                    if not isinstance(block, Message):
+                        continue
+                    recipient = recipient or _address_from_dsn_field(
+                        _header_block_value(block, "Final-Recipient")
+                        or _header_block_value(block, "Original-Recipient")
+                    )
+                    action = action or _header_block_value(block, "Action")
+                    raw_status = _header_block_value(block, "Status")
+                    if raw_status and not status_code:
+                        found = _STATUS_CODE_RE.search(raw_status)
+                        status_code = ".".join(found.groups()) if found else None
+                    diagnostic = diagnostic or _header_block_value(block, "Diagnostic-Code")
+            elif content_type in {"message/rfc822", "text/rfc822-headers"} and not original_message_id:
+                original_message_id = _message_id_from_attached(part)
+
+    if action and action.strip().lower() in {"delivered", "relayed", "expanded"}:
+        # A positive delivery receipt in DSN form — not a failure at all.
+        return None
+
+    if not status_code:
+        found = _STATUS_CODE_RE.search(f"{diagnostic or ''}\n{text_body}")
+        status_code = ".".join(found.groups()) if found else None
+    if not recipient:
+        # Gmail: "Your message wasn't delivered to jane@acme.com because…".
+        # Use the first address in the body that isn't a bounce sender.
+        for candidate in _EMAIL_RE.findall(text_body):
+            if _local_part(candidate) not in _BOUNCE_LOCAL_PARTS:
+                recipient = candidate.lower()
+                break
+    if not original_message_id:
+        # Plain-text bounces often paste the original's headers inline.
+        inline = re.search(r"^Message-ID:\s*(<[^>]+>)", text_body, re.IGNORECASE | re.MULTILINE)
+        original_message_id = inline.group(1) if inline else None
+
+    bounce_type = classify_status_code(
+        status_code, action=action, text=f"{diagnostic or ''}\n{text_body}"
+    )
+    return BounceInfo(
+        bounce_type=bounce_type,
+        status_code=status_code,
+        recipient=recipient,
+        original_message_id=original_message_id,
+        diagnostic=(diagnostic or None) and diagnostic[:500],
+    )
 
 
 def parse_raw_message(raw: bytes, *, delivered_to: str | None = None) -> ParsedInboundEmail:
@@ -225,6 +462,10 @@ def parse_raw_message(raw: bytes, *, delivered_to: str | None = None) -> ParsedI
         raise ValidationError("Inbound message has no parseable recipient address.")
 
     text_body, html_body = _extract_bodies(message)
+    subject = _decode(message.get("Subject"))
+    bounce = _detect_bounce(message, from_email, subject, text_body)
+    auto_response_type = None if bounce else _detect_auto_response(message, subject)
+    is_automated = bool(bounce) or (not auto_response_type and _detect_automated(message, from_email))
     stripped = strip_quoted_reply(text_body)
     # An HTML-only reply still has to yield *something* for the classifier
     # and for `Message.body_text`, which is NOT NULL.
@@ -237,13 +478,18 @@ def parse_raw_message(raw: bytes, *, delivered_to: str | None = None) -> ParsedI
         from_email=from_email.lower(),
         from_name=_decode(from_name) or None,
         to_email=to_email.lower(),
-        subject=_decode(message.get("Subject")),
-        body_text=stripped,
+        subject=subject,
+        # A bounce's body IS the useful part (the reason), and its "quoted"
+        # section is the returned original — keep the whole text.
+        body_text=(text_body.strip() or stripped) if bounce else stripped,
         body_html=html_body,
         external_message_id=_first_message_id(message.get("Message-ID")),
         in_reply_to=_first_message_id(message.get("In-Reply-To")),
         references=_split_message_ids(message.get("References")),
-        auto_response_type=_detect_auto_response(message),
+        auto_response_type=auto_response_type,
+        bounce=bounce,
+        is_automated=is_automated,
+        raw_search_text=f"{subject or ''}\n{text_body}\n{html_body or ''}",
     )
 
 

@@ -148,6 +148,8 @@ export interface UseEmailOutboxReturn {
 export function useEmailOutbox(query: {
   status?: string[];
   search?: string;
+  mailbox_id?: string;
+  campaign_id?: string;
   page?: number;
   page_size?: number;
 } = {}): UseEmailOutboxReturn {

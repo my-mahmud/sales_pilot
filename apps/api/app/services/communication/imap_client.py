@@ -30,6 +30,7 @@ skipping every future reply.
 """
 
 import imaplib
+import re
 import socket
 import ssl
 from asyncio import to_thread
@@ -78,6 +79,55 @@ def _connect(host: str, port: int, encryption_type: str, timeout: int = 30) -> i
     return connection
 
 
+def quote_folder(folder: str) -> str:
+    """IMAP mailbox names with spaces or brackets (`[Gmail]/Spam`, `Junk
+    E-mail`) must be sent as quoted strings; `INBOX` and other plain atoms
+    are sent as-is so existing behaviour is unchanged."""
+    if folder.startswith('"') and folder.endswith('"'):
+        return folder
+    if re.fullmatch(r"[A-Za-z0-9._/-]+", folder):
+        return folder
+    escaped = folder.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+# `(\HasNoChildren \Junk) "/" "[Gmail]/Spam"` — flags, delimiter, name.
+_LIST_LINE_RE = re.compile(rb'^\((?P<flags>[^)]*)\)\s+(?:"(?:[^"\\]|\\.)*"|NIL)\s+(?P<name>.+)$')
+
+# Fallback names when a server doesn't advertise RFC 6154 special-use flags.
+_JUNK_FALLBACK_NAMES = ("[Gmail]/Spam", "Junk", "Spam", "Junk E-mail", "Junk Email", "INBOX.Spam", "INBOX.Junk")
+
+
+def parse_list_response(lines) -> list[tuple[set[str], str]]:
+    """(flags, name) for every line of an IMAP LIST response."""
+    folders: list[tuple[set[str], str]] = []
+    for line in lines or []:
+        if isinstance(line, tuple):
+            line = b" ".join(part for part in line if isinstance(part, (bytes, bytearray)))
+        if not isinstance(line, (bytes, bytearray)):
+            continue
+        match = _LIST_LINE_RE.match(bytes(line).strip())
+        if not match:
+            continue
+        flags = {flag.lower() for flag in match.group("flags").decode("utf-8", "replace").split()}
+        name = match.group("name").decode("utf-8", "replace").strip()
+        if name.startswith('"') and name.endswith('"'):
+            name = name[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        folders.append((flags, name))
+    return folders
+
+
+def pick_junk_folder(folders: list[tuple[set[str], str]]) -> str | None:
+    for flags, name in folders:
+        if "\\junk" in flags:
+            return name
+    names = {name.lower(): name for _flags, name in folders}
+    for candidate in _JUNK_FALLBACK_NAMES:
+        if candidate.lower() in names:
+            return names[candidate.lower()]
+    return None
+
+
 def _require_ok(status: str, data, operation: str) -> None:
     if status != "OK":
         raise InboundMailError(f"IMAP {operation} failed: {status} {data!r}")
@@ -107,7 +157,7 @@ class ImapClient:
             # later FETCH of a body would set \Seen. This mailbox belongs to
             # a human who reads it; polling it must not mark their mail as
             # read.
-            status, data = connection.select(self.folder, readonly=True)
+            status, data = connection.select(quote_folder(self.folder), readonly=True)
             _require_ok(status, data, f"SELECT {self.folder}")
 
             uid_validity = self._read_uid_validity(connection)
@@ -207,11 +257,21 @@ class ImapClient:
         except Exception:  # noqa: BLE001 — best-effort teardown
             pass
 
+    def _find_junk_folder_sync(self) -> str | None:
+        connection = _connect(self.host, self.port, self.encryption_type, timeout=15)
+        try:
+            connection.login(self.username, self.password)
+            status, data = connection.list()
+            _require_ok(status, data, "LIST")
+            return pick_junk_folder(parse_list_response(data))
+        finally:
+            self._close_quietly(connection)
+
     def _test_sync(self) -> None:
         connection = _connect(self.host, self.port, self.encryption_type, timeout=15)
         try:
             connection.login(self.username, self.password)
-            status, data = connection.select(self.folder, readonly=True)
+            status, data = connection.select(quote_folder(self.folder), readonly=True)
             _require_ok(status, data, f"SELECT {self.folder}")
         finally:
             self._close_quietly(connection)
@@ -237,6 +297,18 @@ class ImapClient:
             raise InboundMailError(f"IMAP connection timed out: {exc}") from exc
         except OSError as exc:
             raise InboundMailError(f"IMAP connection failed: {exc}") from exc
+
+
+    async def find_junk_folder(self) -> str | None:
+        """The mailbox's Spam/Junk folder name, from the RFC 6154 `\\Junk`
+        flag (Gmail: `[Gmail]/Spam`, localised per account language), or a
+        well-known fallback name. None when the server has neither."""
+        try:
+            return await to_thread(self._find_junk_folder_sync)
+        except InboundMailError:
+            raise
+        except (imaplib.IMAP4.error, ssl.SSLError, OSError) as exc:
+            raise InboundMailError(f"IMAP LIST failed: {exc}") from exc
 
 
 async def test_imap_connection(

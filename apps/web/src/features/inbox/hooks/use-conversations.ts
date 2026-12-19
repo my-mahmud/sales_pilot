@@ -21,6 +21,9 @@ export function useConversations(query: ConversationsQuery = {}): UseConversatio
     queryKey: CONVERSATIONS_QUERY_KEY(query),
     queryFn: ({ signal }) => inboxService.getConversations(query, signal),
     placeholderData: (previous) => previous,
+    // New mail arrives without anyone clicking anything (the server polls
+    // each mailbox every minute), so the list refreshes on its own.
+    refetchInterval: 30_000,
   });
 
   return {

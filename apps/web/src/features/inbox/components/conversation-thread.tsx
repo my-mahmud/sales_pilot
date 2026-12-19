@@ -19,6 +19,10 @@ import { useConversation, useMarkConversationRead } from "../hooks/use-conversat
 import { useReclassifyMessage } from "../hooks/use-message";
 import { REPLY_CLASSIFICATION_CHOICES, REPLY_CLASSIFICATION_LABELS, type ThreadItemResponse } from "../types";
 import { ClassificationBadge } from "./classification-badge";
+import { ConversationActions } from "./conversation-actions";
+import { LinkLeadPicker } from "./link-lead-picker";
+import { MessageKindBadge } from "./message-kind-badge";
+import { ReplyComposer } from "./reply-composer";
 
 export interface ConversationThreadProps {
   conversationId: string;
@@ -56,28 +60,43 @@ export function ConversationThread({ conversationId, hideLeadHeader }: Conversat
     return <ErrorState title="Couldn't load conversation" description={errorMessage ?? undefined} onRetry={refetch} />;
   }
 
+  const isUnmatched = conversation.items.some((item) => item.kind === "unmatched");
+
   return (
     <div className="flex flex-col gap-4">
-      {!hideLeadHeader && (
-        <div className="flex flex-col gap-0.5 border-b border-border pb-3">
-          <p className="text-body-md font-semibold text-foreground">{conversation.subject || "(no subject)"}</p>
-          <p className="text-body-sm text-muted-foreground">
-            {conversation.lead_full_name}
-            {conversation.lead_company_name && ` · ${conversation.lead_company_name}`}
-          </p>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
+        {!hideLeadHeader ? (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <p className="text-body-md font-semibold text-foreground">{conversation.subject || "(no subject)"}</p>
+            <p className="text-body-sm text-muted-foreground">
+              {conversation.lead_full_name}
+              {conversation.lead_email && ` <${conversation.lead_email}>`}
+              {conversation.lead_company_name && ` · ${conversation.lead_company_name}`}
+            </p>
+          </div>
+        ) : (
+          <span />
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {isUnmatched && <LinkLeadPicker conversationId={conversation.id} currentLeadId={conversation.lead_id} />}
+          <ConversationActions conversation={conversation} />
         </div>
-      )}
+      </div>
       <div className="flex flex-col gap-3">
         {conversation.items.map((item) => (
           <ThreadItemCard key={`${item.direction}-${item.id}`} item={item} leadId={conversation.lead_id} />
         ))}
       </div>
+      <ReplyComposer key={conversation.id} conversation={conversation} />
     </div>
   );
 }
 
 function ThreadItemCard({ item, leadId }: { item: ThreadItemResponse; leadId: string }): React.ReactElement {
   const isInbound = item.direction === "inbound";
+  // A bounce is a server notice, not a person: there is nothing to classify
+  // and no meeting to book.
+  const isBounce = item.kind === "bounce";
   const { reclassifyMessage, isReclassifying } = useReclassifyMessage();
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const confirmSuppress = useConfirmDialog();
@@ -119,7 +138,13 @@ function ThreadItemCard({ item, leadId }: { item: ThreadItemResponse; leadId: st
             <span className="text-body-sm font-medium text-foreground">
               {item.from_name || item.from_email}
             </span>
-            <Badge variant="outline">{isInbound ? "Reply" : "Sent"}</Badge>
+            <Badge variant="outline">{isBounce ? "Bounce notice" : isInbound ? "Reply" : "Sent"}</Badge>
+            <MessageKindBadge
+              kind={item.kind}
+              folder={item.folder}
+              bounceType={item.bounce_type}
+              bounceStatusCode={item.bounce_status_code}
+            />
           </div>
           <span className="text-caption text-muted-foreground">
             {formatDistanceToNow(new Date(item.occurred_at), { addSuffix: true })}
@@ -137,7 +162,7 @@ function ThreadItemCard({ item, leadId }: { item: ThreadItemResponse; leadId: st
           </p>
         )}
 
-        {isInbound && (
+        {isInbound && !isBounce && (
           <div className="flex flex-col gap-2">
             {item.reply_classification ? (
               <div className="flex flex-wrap items-center gap-2">

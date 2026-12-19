@@ -38,13 +38,16 @@ router = APIRouter(prefix="/emails", tags=["emails"])
 async def list_outbox(
     status_filter: list[str] | None = Query(default=None, alias="status"),
     search: str | None = Query(default=None, max_length=255),
+    mailbox_id: uuid.UUID | None = Query(default=None),
+    campaign_id: uuid.UUID | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=200),
     user: User = Depends(require_permission("leads", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[list[OutboxEmailResponse]]:
     emails, total = await EmailRepository(db).list_outbox(
-        user.organization_id, status=status_filter, search=search, page=page, page_size=page_size
+        user.organization_id, status=status_filter, search=search, mailbox_id=mailbox_id,
+        campaign_id=campaign_id, page=page, page_size=page_size,
     )
     bounced_or_spam_ids = [e.id for e in emails if e.current_status in ("bounced", "spam")]
     reasons = await EmailEventRepository(db).get_latest_reasons(bounced_or_spam_ids)

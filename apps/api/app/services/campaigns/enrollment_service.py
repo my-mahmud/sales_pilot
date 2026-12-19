@@ -3,10 +3,12 @@
 import uuid
 from datetime import datetime, timezone
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.exceptions.errors import NotFoundError, ValidationError
-from app.models.campaigns.models import Campaign, CampaignLead, Sequence
+from app.models.campaigns.models import Campaign, CampaignLead, CampaignStepRun, Sequence
+from app.models.crm.models import Lead
 from app.models.enums import (
     ActivityTypeEnum, AuditActionEnum, CampaignLeadStatusEnum, CampaignStatusEnum,
 )
@@ -18,8 +20,20 @@ from app.repositories.campaign_repository import CampaignRepository
 from app.repositories.campaign_step_run_repository import CampaignStepRunRepository
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.sequence_repository import SequenceRepository
-from app.schemas.campaigns import BulkEnrollResponse, EnrollByFilterRequest
+from app.models.enums import CampaignStepRunStatusEnum
+from app.schemas.campaigns import (
+    AUDIENCE_MAX_LEADS, AudienceRulesResponse, AudienceSourceRequest, BulkEnrollResponse,
+    EnrollAudienceRequest, EnrollAudienceResponse, EnrollByFilterRequest, PreflightLeadSample,
+    PreflightReasonCount, PreflightResponse, ResumeHeldResponse,
+)
+from app.services.campaigns.audience_rules import (
+    HELD_PREFIX, REASON_LABELS, REASON_ORDER, AudienceReport, AudienceRules, evaluate_audience, rules_for_campaign,
+    verification_block_reason,
+)
+from app.services.campaigns.campaign_settings import pack_audience_rules
 from app.services.campaigns.send_window import next_run_at
+
+_SAMPLES_PER_REASON = 20
 
 
 class EnrollmentService:
@@ -178,9 +192,9 @@ class EnrollmentService:
             requested_count=len(lead_ids), enrolled_count=enrolled, skipped_count=skipped, errors=errors
         )
 
-    async def enroll_by_filter(
-        self, organization_id: uuid.UUID, campaign_id: uuid.UUID, filters: EnrollByFilterRequest, *, actor: User
-    ) -> BulkEnrollResponse:
+    # ─── Audience: pre-flight and enrollment ────────────────────────────────
+
+    async def _filter_leads(self, organization_id: uuid.UUID, filters: EnrollByFilterRequest) -> list[Lead]:
         # Reuses `LeadRepository.list_for_organization` exactly — the same
         # filter-building logic the Leads list route uses — never
         # reimplemented here. A large page_size stands in for "no limit"
@@ -194,8 +208,241 @@ class EnrollmentService:
             lead_score_max=filters.lead_score_max, priority_min=filters.priority_min,
             priority_max=filters.priority_max, created_from=filters.created_from,
             created_to=filters.created_to, updated_from=filters.updated_from,
-            updated_to=filters.updated_to, page=1, page_size=10_000,
+            updated_to=filters.updated_to, page=1, page_size=AUDIENCE_MAX_LEADS,
         )
+        return list(leads)
+
+    async def _audience_leads(
+        self, organization_id: uuid.UUID, request: AudienceSourceRequest, actor: User
+    ) -> tuple[list[Lead], int]:
+        """The leads a source names, plus how many list/segment contacts had
+        no lead to enroll."""
+        if request.source == "ids":
+            ids = list(dict.fromkeys(request.lead_ids or []))
+            leads = await self.leads.get_many_by_ids(ids, organization_id)
+            order = {lead_id: index for index, lead_id in enumerate(ids)}
+            leads.sort(key=lambda lead: order.get(lead.id, 0))
+            return leads, 0
+        if request.source == "filter":
+            return await self._filter_leads(organization_id, request.filters or EnrollByFilterRequest()), 0
+
+        from app.services.segments.audience import AudienceRef, audience_page
+
+        assert request.source_id is not None  # enforced by the schema
+        ref = AudienceRef(request.source, request.source_id)
+        contact_ids: list[uuid.UUID] = []
+        cursor: uuid.UUID | None = None
+        while True:
+            page = await audience_page(self.db, organization_id, ref, after=cursor, limit=5000, actor=actor)
+            contact_ids.extend(page.contact_ids)
+            if len(contact_ids) > AUDIENCE_MAX_LEADS:
+                raise ValidationError(f"This audience has more than {AUDIENCE_MAX_LEADS:,} contacts. Narrow it first.")
+            if page.next_cursor is None:
+                break
+            cursor = page.next_cursor
+
+        # One lead per contact: the most recently updated live one.
+        by_contact: dict[uuid.UUID, Lead] = {}
+        for start in range(0, len(contact_ids), 1000):
+            chunk = contact_ids[start:start + 1000]
+            rows = await self.db.scalars(
+                select(Lead)
+                .where(
+                    Lead.organization_id == organization_id, Lead.contact_id.in_(chunk),
+                    Lead.deleted_at.is_(None), Lead.is_archived.is_(False),
+                )
+                .order_by(Lead.updated_at.desc())
+            )
+            for lead in rows:
+                if lead.contact_id is not None:
+                    by_contact.setdefault(lead.contact_id, lead)
+        leads = [by_contact[cid] for cid in contact_ids if cid in by_contact]
+        return leads, len(contact_ids) - len(leads)
+
+    async def _require_campaign(self, organization_id: uuid.UUID, campaign_id: uuid.UUID) -> Campaign:
+        campaign = await self.campaigns.get_by_id(campaign_id, organization_id)
+        if campaign is None:
+            raise NotFoundError("Campaign not found.")
+        return campaign
+
+    async def _report(
+        self, organization_id: uuid.UUID, campaign: Campaign, request: AudienceSourceRequest, actor: User
+    ) -> AudienceReport:
+        base = rules_for_campaign(campaign) or AudienceRules()
+        rules = base.merged(request.rules.model_dump(exclude_none=True) if request.rules else None)
+        leads, without_lead = await self._audience_leads(organization_id, request, actor)
+        if len(leads) > AUDIENCE_MAX_LEADS:
+            raise ValidationError(f"Select at most {AUDIENCE_MAX_LEADS:,} leads at a time.")
+        report = await evaluate_audience(self.db, campaign, leads, rules)
+        report.contacts_without_lead = without_lead
+        return report
+
+    @staticmethod
+    def report_response(report: AudienceReport) -> PreflightResponse:
+        counts = report.counts()
+        groups: list[PreflightReasonCount] = []
+        for reason in (*REASON_ORDER, "no_lead"):
+            if not counts.get(reason):
+                continue
+            samples = [
+                PreflightLeadSample(lead_id=str(item.lead_id), full_name=item.full_name, email=item.email)
+                for item in report.excluded if item.reason == reason
+            ][:_SAMPLES_PER_REASON]
+            groups.append(PreflightReasonCount(
+                reason=reason, label=REASON_LABELS[reason], count=counts[reason], samples=samples,
+            ))
+        return PreflightResponse(
+            total_selected=report.total_selected + report.contacts_without_lead,
+            ready_count=len(report.ready_ids),
+            excluded_count=len(report.excluded) + report.contacts_without_lead,
+            excluded=groups,
+            needs_verification_lead_ids=[str(lead_id) for lead_id in report.needs_verification_ids()],
+            contacts_without_lead=report.contacts_without_lead,
+            rules=AudienceRulesResponse(**report.rules.to_dict()),
+        )
+
+    async def preflight(
+        self, organization_id: uuid.UUID, campaign_id: uuid.UUID, request: AudienceSourceRequest, *, actor: User
+    ) -> PreflightResponse:
+        """Read-only: who would be enrolled, and why everyone else would not."""
+        campaign = await self._require_campaign(organization_id, campaign_id)
+        return self.report_response(await self._report(organization_id, campaign, request, actor))
+
+    async def enroll_audience(
+        self, organization_id: uuid.UUID, campaign_id: uuid.UUID, request: EnrollAudienceRequest, *, actor: User
+    ) -> EnrollAudienceResponse:
+        """Runs the pre-flight, saves the rules it used on the campaign (so
+        the send-time gate applies the same ones), then enrolls only the
+        ready leads."""
+        campaign = await self._require_campaign(organization_id, campaign_id)
+        report = await self._report(organization_id, campaign, request, actor)
+        preflight = self.report_response(report)
+        await self.campaigns.update(
+            campaign, {"settings": pack_audience_rules(campaign.settings, report.rules.to_dict())},
+            updated_by=actor.id,
+        )
+        await self.db.commit()
+        if not report.ready_ids:
+            return EnrollAudienceResponse(
+                requested_count=preflight.total_selected, enrolled_count=0,
+                skipped_count=preflight.excluded_count, errors=[], preflight=preflight,
+            )
+        result = await self.enroll_bulk(
+            organization_id, campaign_id, report.ready_ids, sequence_id=request.sequence_id, actor=actor
+        )
+        return EnrollAudienceResponse(
+            requested_count=preflight.total_selected, enrolled_count=result.enrolled_count,
+            skipped_count=preflight.excluded_count + result.skipped_count, errors=result.errors,
+            preflight=preflight,
+        )
+
+    # ─── Held / paused leads ────────────────────────────────────────────────
+
+    async def _rearm(self, campaign_lead: CampaignLead, campaign: Campaign) -> None:
+        """Put a paused enrollment back on the schedule at its current step."""
+        run_at = next_run_at(
+            datetime.now(timezone.utc),
+            send_days=campaign.send_days, send_start_hour=campaign.send_start_hour,
+            send_end_hour=campaign.send_end_hour, tz_name=campaign.timezone,
+            respect_send_window=campaign.respect_send_window,
+        )
+        if campaign_lead.next_step_id is not None:
+            run = await self.db.scalar(
+                select(CampaignStepRun).where(
+                    CampaignStepRun.campaign_lead_id == campaign_lead.id,
+                    CampaignStepRun.sequence_step_id == campaign_lead.next_step_id,
+                )
+            )
+            if run is not None and run.status in (
+                CampaignStepRunStatusEnum.FAILED.value, CampaignStepRunStatusEnum.PROCESSING.value,
+                CampaignStepRunStatusEnum.SCHEDULED.value,
+            ):
+                await self.step_runs.update(run, {
+                    "status": CampaignStepRunStatusEnum.SCHEDULED.value, "scheduled_at": run_at,
+                    "started_at": None, "error_message": None,
+                })
+        await self.campaign_leads.update(campaign_lead, {
+            "status": (
+                CampaignLeadStatusEnum.IN_PROGRESS.value if campaign_lead.current_step_order
+                else CampaignLeadStatusEnum.ENROLLED.value
+            ),
+            # A draft/paused campaign gets its schedule from activate/resume.
+            "next_action_at": run_at if campaign.status == CampaignStatusEnum.ACTIVE.value else None,
+            "last_error": None,
+        })
+
+    async def resume(self, organization_id: uuid.UUID, campaign_lead_id: uuid.UUID, *, actor: User) -> CampaignLead:
+        """Resume one paused enrollment (paused by an inbox reply, or held by
+        the verification gate). A held lead is re-checked first."""
+        campaign_lead = await self.campaign_leads.get_by_id(campaign_lead_id, organization_id)
+        if campaign_lead is None:
+            raise NotFoundError("Enrollment not found.")
+        if campaign_lead.status != CampaignLeadStatusEnum.PAUSED.value:
+            raise ValidationError("Only a paused enrollment can be resumed.")
+        campaign = await self._require_campaign(organization_id, campaign_lead.campaign_id)
+        lead = await self.leads.get_by_id(campaign_lead.lead_id, organization_id)
+        if lead is None:
+            raise NotFoundError("Lead not found.")
+        if lead.status in ("unsubscribed", "bounced"):
+            raise ValidationError(f"This lead is {lead.status}; it can't be emailed again.")
+        rules = rules_for_campaign(campaign)
+        if rules is not None:
+            reason = verification_block_reason(lead, rules, check_staleness=not campaign_lead.current_step_order)
+            if reason is not None:
+                raise ValidationError(f"Still held: {REASON_LABELS[reason].lower()}. Verify the address first.")
+        await self._rearm(campaign_lead, campaign)
+        await self.activities.record(
+            organization_id=organization_id, lead_id=lead.id, actor_id=actor.id,
+            activity_type=ActivityTypeEnum.BULK_ACTION,
+            summary=f"Sequence resumed in '{campaign.name}' by {actor.full_name}",
+        )
+        await self.audit_log.record(
+            organization_id=organization_id, actor_id=actor.id, actor_email=actor.email,
+            action=AuditActionEnum.UPDATE, resource_type="campaign_lead", resource_id=campaign_lead.id,
+            changes={"event": "campaign_lead_resumed"},
+        )
+        await self.db.commit()
+        result = await self.campaign_leads.get_by_id(campaign_lead.id, organization_id)
+        assert result is not None
+        return result
+
+    async def resume_held(self, organization_id: uuid.UUID, campaign_id: uuid.UUID, *, actor: User) -> ResumeHeldResponse:
+        """After verifying addresses: re-check every lead the verification
+        gate held in this campaign and resume the ones that now pass."""
+        campaign = await self._require_campaign(organization_id, campaign_id)
+        rules = rules_for_campaign(campaign)
+        held = list(await self.db.scalars(
+            select(CampaignLead).where(
+                CampaignLead.campaign_id == campaign_id,
+                CampaignLead.organization_id == organization_id,
+                CampaignLead.status == CampaignLeadStatusEnum.PAUSED.value,
+                CampaignLead.last_error.like(f"{HELD_PREFIX}%"),
+            )
+        ))
+        resumed = 0
+        for campaign_lead in held:
+            lead = await self.leads.get_by_id(campaign_lead.lead_id, organization_id)
+            if lead is None or lead.status in ("unsubscribed", "bounced"):
+                continue
+            if rules is not None and verification_block_reason(
+                lead, rules, check_staleness=not campaign_lead.current_step_order
+            ):
+                continue
+            await self._rearm(campaign_lead, campaign)
+            resumed += 1
+        if resumed:
+            await self.audit_log.record(
+                organization_id=organization_id, actor_id=actor.id, actor_email=actor.email,
+                action=AuditActionEnum.UPDATE, resource_type="campaign", resource_id=campaign_id,
+                changes={"event": "held_leads_resumed", "resumed": resumed},
+            )
+        await self.db.commit()
+        return ResumeHeldResponse(resumed_count=resumed, still_held_count=len(held) - resumed)
+
+    async def enroll_by_filter(
+        self, organization_id: uuid.UUID, campaign_id: uuid.UUID, filters: EnrollByFilterRequest, *, actor: User
+    ) -> BulkEnrollResponse:
+        leads = await self._filter_leads(organization_id, filters)
         return await self.enroll_bulk(
             organization_id, campaign_id, [lead.id for lead in leads],
             sequence_id=filters.sequence_id, actor=actor,

@@ -5,11 +5,15 @@ import { toast } from "sonner";
 import { normalizeApiError } from "@/lib/api/errors";
 import { campaignService } from "../services/campaign.service";
 import type {
+  AudienceSourceRequest,
   BulkEnrollRequest,
   BulkEnrollResponse,
   CampaignLeadResponse,
+  EnrollAudienceRequest,
+  EnrollAudienceResponse,
   EnrollByFilterRequest,
   EnrollLeadRequest,
+  ResumeHeldResponse,
 } from "../types";
 import { CAMPAIGN_QUERY_KEY } from "./use-campaign";
 
@@ -96,4 +100,73 @@ export function useUnenrollCampaignLead(): UseUnenrollCampaignLeadReturn {
     onError: (error) => toast.error(normalizeApiError(error).message),
   });
   return { unenroll: (args) => mutation.mutateAsync(args), isUnenrolling: mutation.isPending };
+}
+
+// ─── Audience enrollment (pre-flight report, then enroll the ready leads) ───────
+
+export function useEnrollPreflight() {
+  const mutation = useMutation({
+    mutationFn: ({ campaignId, payload }: { campaignId: string; payload: AudienceSourceRequest }) =>
+      campaignService.enrollPreflight(campaignId, payload),
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+  return {
+    runPreflight: (args: { campaignId: string; payload: AudienceSourceRequest }) => mutation.mutateAsync(args),
+    report: mutation.data,
+    reset: mutation.reset,
+    isChecking: mutation.isPending,
+  };
+}
+
+export function useEnrollAudience() {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: ({ campaignId, payload }: { campaignId: string; payload: EnrollAudienceRequest }) =>
+      campaignService.enrollAudience(campaignId, payload),
+    onSuccess: (result, variables) => {
+      invalidateCampaignLeads(queryClient, variables.campaignId);
+      void queryClient.invalidateQueries({ queryKey: ["leads", "campaigns"] });
+      toast.success(`${result.enrolled_count} lead(s) enrolled, ${result.skipped_count} left out.`);
+    },
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+  return {
+    enrollAudience: (args: { campaignId: string; payload: EnrollAudienceRequest }): Promise<EnrollAudienceResponse> =>
+      mutation.mutateAsync(args),
+    isEnrolling: mutation.isPending,
+  };
+}
+
+export function useResumeCampaignLead() {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: ({ campaignLeadId }: { campaignId: string; campaignLeadId: string }) =>
+      campaignService.resumeCampaignLead(campaignLeadId),
+    onSuccess: (_row, variables) => {
+      invalidateCampaignLeads(queryClient, variables.campaignId);
+      toast.success("Sequence resumed.");
+    },
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+  return {
+    resume: (args: { campaignId: string; campaignLeadId: string }) => mutation.mutateAsync(args),
+    isResuming: mutation.isPending,
+  };
+}
+
+export function useResumeHeldLeads() {
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: (campaignId: string) => campaignService.resumeHeldLeads(campaignId),
+    onSuccess: (result: ResumeHeldResponse, campaignId) => {
+      invalidateCampaignLeads(queryClient, campaignId);
+      toast.success(
+        result.still_held_count
+          ? `${result.resumed_count} resumed; ${result.still_held_count} still need verification.`
+          : `${result.resumed_count} lead(s) resumed.`,
+      );
+    },
+    onError: (error) => toast.error(normalizeApiError(error).message),
+  });
+  return { resumeHeld: (campaignId: string) => mutation.mutateAsync(campaignId), isResuming: mutation.isPending };
 }

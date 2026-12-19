@@ -30,7 +30,60 @@ export interface ConversationListItemResponse {
   latest_direction: "outbound" | "inbound" | null;
   latest_classification: string | null;
   latest_confidence: number | null;
+  /** Kind of the newest inbound message, and whether it was found in Spam. */
+  latest_kind: MessageKind | null;
+  latest_folder: MessageFolder | null;
   unread_count: number;
+  status: ConversationStatus;
+  snoozed_until: string | null;
+  needs_reply: boolean;
+  last_inbound_at: string | null;
+  mailbox_id: string | null;
+  campaign_id: string | null;
+  lead_email: string | null;
+}
+
+/** What an inbound message is, decided when it arrives (before any AI). */
+export type MessageKind = "reply" | "auto_reply" | "bounce" | "unsubscribe" | "unmatched";
+export type MessageFolder = "inbox" | "spam";
+export type BounceType = "hard" | "soft" | "block";
+export type ConversationStatus = "open" | "done" | "snoozed";
+
+export const INBOX_TABS = ["needs_reply", "all", "sent", "bounces", "unmatched", "spam", "snoozed", "done"] as const;
+export type InboxTab = (typeof INBOX_TABS)[number];
+
+export const INBOX_TAB_LABELS: Record<InboxTab, string> = {
+  needs_reply: "Needs reply",
+  all: "All",
+  sent: "Sent",
+  bounces: "Bounces & auto-replies",
+  unmatched: "Unmatched",
+  spam: "Spam folder",
+  snoozed: "Snoozed",
+  done: "Done",
+};
+
+export interface InboxCountsResponse {
+  needs_reply: number;
+  all: number;
+  bounces: number;
+  unmatched: number;
+  spam: number;
+  snoozed: number;
+  done: number;
+  unread: number;
+  /** Needs-reply count per mailbox id ("none" = threads without a mailbox). */
+  needs_reply_by_mailbox: Record<string, number>;
+}
+
+export interface InboxReplyRequest {
+  body_html: string;
+  body_text?: string;
+}
+
+export interface UpdateConversationRequest {
+  status: ConversationStatus;
+  snoozed_until?: string | null;
 }
 
 export interface ThreadItemResponse {
@@ -48,6 +101,11 @@ export interface ThreadItemResponse {
   reply_classification: string | null;
   ai_suggested_action: string | null;
   ai_confidence: number | null;
+  /** Inbound: the message kind. Outbound: "manual_reply" for an inbox reply, else null. */
+  kind: MessageKind | "manual_reply" | null;
+  folder: MessageFolder | null;
+  bounce_type: BounceType | null;
+  bounce_status_code: string | null;
 }
 
 export interface ConversationDetailResponse {
@@ -58,6 +116,13 @@ export interface ConversationDetailResponse {
   subject: string | null;
   is_active: boolean;
   items: ThreadItemResponse[];
+  status: ConversationStatus;
+  snoozed_until: string | null;
+  needs_reply: boolean;
+  mailbox_id: string | null;
+  campaign_id: string | null;
+  lead_email: string | null;
+  lead_status: string | null;
 }
 
 export interface MessageResponse {
@@ -78,9 +143,18 @@ export interface MessageResponse {
   ai_suggested_action: string | null;
   ai_confidence: number | null;
   ai_classified_at: string | null;
+  kind: MessageKind;
+  folder: MessageFolder;
+  mailbox_id: string | null;
+  bounce_type: BounceType | null;
+  bounce_status_code: string | null;
+  bounce_recipient: string | null;
 }
 
 export interface ConversationsQuery {
+  tab?: Exclude<InboxTab, "sent">;
+  mailbox_id?: string;
+  campaign_id?: string;
   classification?: string[];
   exclude_classification?: string[];
   unread_only?: boolean;

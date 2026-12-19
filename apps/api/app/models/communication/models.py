@@ -127,6 +127,13 @@ class Email(BaseModel):
 
     # AI info
     ai_generated: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Who started this send: `manual_reply` (answered from the Unified
+    # Inbox) or `external` (sent by hand in the mail client, imported).
+    # NULL for everything older, which reads as campaign / manual by
+    # whether `campaign_lead_id` is set.
+    source: Mapped[Optional[str]] = mapped_column(
+        String(20), nullable=True, comment="manual_reply, external; NULL = campaign/manual by campaign_lead_id"
+    )
     personalization_data: Mapped[Optional[dict]] = mapped_column(
         JSONB, nullable=True,
         comment="Variables used during template rendering (for debugging/re-gen)"
@@ -257,6 +264,29 @@ class Conversation(BaseModel):
     )
     message_count: Mapped[int] = mapped_column(Integer, default=0)
 
+    # Unified Inbox state. `needs_reply` is kept current at write time (set
+    # by an inbound reply, cleared by our reply or "mark done") so the
+    # default inbox tab is one indexed boolean rather than a per-row
+    # "is the newest message theirs?" subquery.
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="open", server_default="open",
+        comment="open, done or snoozed",
+    )
+    snoozed_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    needs_reply: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false"),
+        comment="A prospect message is waiting for an answer",
+    )
+    last_inbound_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    mailbox_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="SET NULL"), nullable=True,
+        comment="Sender mailbox this thread runs through (replies go out from it)",
+    )
+    campaign_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("campaigns.id", ondelete="SET NULL"), nullable=True,
+        comment="Campaign that started this thread, for inbox filtering",
+    )
+
     # Relationships
     lead: Mapped["Lead"] = relationship("Lead")
     emails: Mapped[List["Email"]] = relationship("Email", back_populates="conversation")
@@ -269,6 +299,13 @@ class Conversation(BaseModel):
     __table_args__ = (
         Index("ix_conversations_org_lead", "organization_id", "lead_id"),
         Index("ix_conversations_last_message", "last_message_at"),
+        Index(
+            "ix_conversations_org_needs_reply",
+            "organization_id", "last_inbound_at",
+            postgresql_where=text("needs_reply"),
+        ),
+        Index("ix_conversations_org_mailbox", "organization_id", "mailbox_id"),
+        Index("ix_conversations_org_campaign", "organization_id", "campaign_id"),
     )
 
 
@@ -311,6 +348,31 @@ class Message(BaseModel):
     )
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # What the message is, decided at ingest (see MessageKindEnum), and
+    # where it was found. `mailbox_id` is the mailbox it was polled from —
+    # the per-mailbox bounce and spam counts the health score reads.
+    kind: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="reply", server_default="reply",
+        comment="reply, auto_reply, bounce, unsubscribe, unmatched",
+    )
+    folder: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="inbox", server_default="inbox",
+        comment="Mailbox folder it was found in: inbox or spam",
+    )
+    mailbox_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="SET NULL"), nullable=True,
+        comment="Sender mailbox (Integration) this message was received in",
+    )
+    bounce_type: Mapped[Optional[str]] = mapped_column(
+        String(10), nullable=True, comment="hard, soft or block — bounces only"
+    )
+    bounce_status_code: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True, comment="RFC 3463 enhanced status code, e.g. 5.1.1"
+    )
+    bounce_recipient: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, comment="The address that failed, from the DSN"
+    )
+
     # AI classification (populated after AI reply analysis agent runs)
     reply_classification: Mapped[Optional[ReplyClassificationEnum]] = mapped_column(
         String(30), nullable=True, index=True
@@ -334,6 +396,12 @@ class Message(BaseModel):
         Index("ix_messages_conversation", "conversation_id"),
         Index("ix_messages_classification", "reply_classification"),
         Index("ix_messages_received_at", "received_at"),
+        Index("ix_messages_org_kind", "organization_id", "kind"),
+        Index(
+            "ix_messages_mailbox_received",
+            "mailbox_id", "received_at",
+            postgresql_where=text("mailbox_id IS NOT NULL"),
+        ),
         # Walking from an Email to the replies it provoked — used by the CRM
         # timeline and by the interested-reply automation.
         Index(

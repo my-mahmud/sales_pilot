@@ -434,6 +434,11 @@ export interface OutboxEmailResponse {
   scheduled_at: string | null;
   sent_at: string | null;
   created_at: string;
+  /** The inbox thread this email belongs to, and where it came from. */
+  conversation_id?: string | null;
+  mailbox_id?: string | null;
+  source?: "campaign" | "manual" | "manual_reply" | "external" | null;
+  campaign_lead_id?: string | null;
 }
 
 // ─── Email Tracking (Communication -> Open/Click Tracking & Delivery Events) ────

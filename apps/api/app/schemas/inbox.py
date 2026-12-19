@@ -18,7 +18,19 @@ class ConversationListItemResponse(BaseModel):
     latest_direction: str | None
     latest_classification: str | None
     latest_confidence: float | None
+    # Kind of the most recent inbound message (reply, auto_reply, bounce,
+    # unsubscribe, unmatched) and whether it was found in Spam.
+    latest_kind: str | None = None
+    latest_folder: str | None = None
     unread_count: int
+    # Unified Inbox state.
+    status: str = "open"
+    snoozed_until: datetime | None = None
+    needs_reply: bool = False
+    last_inbound_at: datetime | None = None
+    mailbox_id: str | None = None
+    campaign_id: str | None = None
+    lead_email: str | None = None
 
 
 class ThreadItemResponse(BaseModel):
@@ -39,6 +51,11 @@ class ThreadItemResponse(BaseModel):
     reply_classification: str | None = None
     ai_suggested_action: str | None = None
     ai_confidence: float | None = None
+    # Inbound only.
+    kind: str | None = None
+    folder: str | None = None
+    bounce_type: str | None = None
+    bounce_status_code: str | None = None
 
 
 class ConversationDetailResponse(BaseModel):
@@ -49,6 +66,13 @@ class ConversationDetailResponse(BaseModel):
     subject: str | None
     is_active: bool
     items: list[ThreadItemResponse]
+    status: str = "open"
+    snoozed_until: datetime | None = None
+    needs_reply: bool = False
+    mailbox_id: str | None = None
+    campaign_id: str | None = None
+    lead_email: str | None = None
+    lead_status: str | None = None
 
 
 class MessageResponse(BaseModel):
@@ -70,6 +94,39 @@ class MessageResponse(BaseModel):
     ai_suggested_action: str | None
     ai_confidence: float | None
     ai_classified_at: datetime | None
+    kind: str = "reply"
+    folder: str = "inbox"
+    mailbox_id: str | None = None
+    bounce_type: str | None = None
+    bounce_status_code: str | None = None
+    bounce_recipient: str | None = None
+
+
+class InboxReplyRequest(BaseModel):
+    body_html: str = Field(min_length=1, max_length=200_000)
+    body_text: str | None = Field(default=None, max_length=200_000)
+
+
+class UpdateConversationRequest(BaseModel):
+    status: str = Field(pattern="^(open|done|snoozed)$")
+    snoozed_until: datetime | None = None
+
+
+class LinkLeadRequest(BaseModel):
+    lead_id: str = Field(min_length=1, max_length=64)
+
+
+class InboxCountsResponse(BaseModel):
+    needs_reply: int
+    all: int
+    bounces: int
+    unmatched: int
+    spam: int
+    snoozed: int
+    done: int
+    unread: int
+    # Needs-reply count per mailbox id ("none" = threads without a mailbox).
+    needs_reply_by_mailbox: dict[str, int]
 
 
 class ReclassifyMessageRequest(BaseModel):
