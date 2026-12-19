@@ -152,6 +152,8 @@ const config: Config = {
             "hsl(var(--sidebar-accent-foreground) / <alpha-value>)",
           border: "hsl(var(--sidebar-border) / <alpha-value>)",
           ring: "hsl(var(--sidebar-ring) / <alpha-value>)",
+          muted: "hsl(var(--sidebar-muted) / <alpha-value>)",
+          card: "hsl(var(--sidebar-card) / <alpha-value>)",
         },
 
         skeleton: "hsl(var(--skeleton) / <alpha-value>)",

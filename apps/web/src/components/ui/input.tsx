@@ -9,7 +9,8 @@ export const inputVariants = cva(
     "transition-all duration-fast ease-standard",
     "file:border-0 file:bg-transparent file:text-body-sm file:font-medium",
     "hover:bg-muted/70",
-    
+    // Same focus treatment as Select and Textarea: solid border plus a soft halo, no offset.
+    "focus-visible:border-ring focus-visible:bg-card focus-visible:hover:bg-card focus-visible:ring-4 focus-visible:ring-ring/15 focus-visible:ring-offset-0",
     "disabled:cursor-not-allowed disabled:bg-muted disabled:text-muted-foreground disabled:opacity-70 disabled:hover:bg-muted",
   ].join(" "),
   {

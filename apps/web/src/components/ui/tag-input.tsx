@@ -52,8 +52,9 @@ export function TagInput({
   return (
     <div
       className={cn(
-        "flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-card px-2.5 py-1.5",
-        "transition-colors duration-fast ease-standard focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background",
+        // Matches Input/Select: filled, borderless until focused, soft halo on focus.
+        "flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-lg border border-transparent bg-muted px-2.5 py-1.5 hover:bg-muted/70",
+        "transition-all duration-fast ease-standard focus-within:border-ring focus-within:bg-card focus-within:ring-4 focus-within:ring-ring/15",
         disabled && "cursor-not-allowed opacity-50",
         className,
       )}
@@ -70,7 +71,7 @@ export function TagInput({
         onKeyDown={handleKeyDown}
         onBlur={() => draft && commit(draft)}
         placeholder={tags.length === 0 ? placeholder : undefined}
-        className="min-w-24 flex-1 bg-transparent text-body-md outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+        className="min-w-24 flex-1 bg-transparent text-body-md outline-none placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:ring-offset-0 disabled:cursor-not-allowed"
       />
     </div>
   );

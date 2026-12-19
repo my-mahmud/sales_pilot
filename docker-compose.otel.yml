@@ -35,6 +35,7 @@ services:
       PG_EXPORTER_DSN: postgresql://postgres:postgres@postgres:5432/ai_sales_agent?sslmode=disable
       OTEL_CORS_ORIGIN: http://localhost:3000
     extra_hosts: ["host.docker.internal:host-gateway"]   # needed on Linux, harmless elsewhere
+    restart: unless-stopped
     volumes:
       - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -46,3 +47,4 @@ services:
     environment:
       CE_BROKER_URL: redis://redis:6379/0
     depends_on: [redis]
+    restart: unless-stopped

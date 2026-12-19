@@ -17,8 +17,11 @@ import { cn } from "@/lib/utils";
 import { duration, easing } from "@/motion/tokens";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
-const EXPANDED_WIDTH = 272;
-const COLLAPSED_WIDTH = 72;
+const EXPANDED_WIDTH = 256;
+const COLLAPSED_WIDTH = 76;
+
+/** One spring for the active pill so it glides between items instead of jumping. */
+const PILL_TRANSITION = { type: "spring", stiffness: 520, damping: 42, mass: 0.9 } as const;
 
 interface SidebarContextValue {
   isCollapsed: boolean;
@@ -60,10 +63,9 @@ export function Sidebar({ className, children }: { className?: string; children:
       animate={{ width: isDesktop ? (isCollapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH) : EXPANDED_WIDTH }}
       transition={{ duration: duration.normal, ease: easing.standard }}
       className={cn(
-        // Borderless rail: the soft `shadow-sidebar` plus the tinted canvas
-        // separates it from content (dark mode keeps a hairline border since
-        // its shadows are near-invisible).
-        "sticky top-0 z-40 flex h-screen shrink-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground shadow-sidebar dark:border-r dark:border-sidebar-border",
+        // Deep navy rail in both themes; dark mode adds a hairline so it
+        // doesn't melt into the equally dark canvas.
+        "sticky top-0 z-40 flex h-screen shrink-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground dark:border-r dark:border-sidebar-border",
         !isDesktop && "hidden",
         className,
       )}
@@ -74,23 +76,19 @@ export function Sidebar({ className, children }: { className?: string; children:
 }
 
 export function SidebarHeader({ className, children }: { className?: string; children: ReactNode }): React.ReactElement {
-  return (
-    <div className={cn("flex h-16 shrink-0 items-center gap-2 px-6", className)}>
-      {children}
-    </div>
-  );
+  return <div className={cn("flex h-20 shrink-0 items-center gap-2 px-5", className)}>{children}</div>;
 }
 
 export function SidebarContent({ className, children }: { className?: string; children: ReactNode }): React.ReactElement {
-  return <div className={cn("flex-1 overflow-y-auto px-4 py-6", className)}>{children}</div>;
+  return <div className={cn("scrollbar-hidden flex-1 overflow-y-auto px-3 pb-4", className)}>{children}</div>;
 }
 
 export function SidebarFooter({ className, children }: { className?: string; children: ReactNode }): React.ReactElement {
-  return <div className={cn("shrink-0 border-t border-sidebar-border p-4", className)}>{children}</div>;
+  return <div className={cn("flex shrink-0 flex-col gap-3 border-t border-sidebar-border p-3", className)}>{children}</div>;
 }
 
 export function SidebarNav({ className, children }: { className?: string; children: ReactNode }): React.ReactElement {
-  return <nav className={cn("flex flex-col gap-2", className)}>{children}</nav>;
+  return <nav className={cn("flex flex-col gap-1", className)}>{children}</nav>;
 }
 
 export function SidebarNavGroup({ className, children }: { className?: string; children: ReactNode }): React.ReactElement {
@@ -100,10 +98,39 @@ export function SidebarNavGroup({ className, children }: { className?: string; c
 export function SidebarNavGroupLabel({ children }: { children: ReactNode }): React.ReactElement {
   const { isCollapsed } = useSidebarContext();
   if (isCollapsed) return <div className="my-2 h-px bg-sidebar-border" aria-hidden="true" />;
+  return <div className="px-3 pb-1 pt-3 text-caption font-medium text-sidebar-muted">{children}</div>;
+}
+
+/** The filled indigo pill behind the active item. Shares one `layoutId`, so it slides between items. */
+function ActivePill(): React.ReactElement {
   return (
-    <div className="px-3 pb-1 text-caption font-medium uppercase tracking-wide text-sidebar-foreground/50">
+    <motion.span
+      layoutId="sidebar-active-pill"
+      transition={PILL_TRANSITION}
+      aria-hidden="true"
+      className="absolute inset-0 rounded-md bg-primary shadow-[0_6px_16px_-6px_hsl(var(--primary)/0.7)]"
+    />
+  );
+}
+
+const itemBase = cn(
+  "group relative flex h-11 items-center gap-3 rounded-md px-3 text-body-md font-medium transition-colors duration-fast ease-standard",
+  "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-0",
+);
+const itemIdle = "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground";
+const itemActive = "text-primary-foreground";
+
+/** Small pill shown at the end of a nav row: a count (`12`) or a label (`New`). */
+export function SidebarBadge({ children, tone = "primary" }: { children: ReactNode; tone?: "primary" | "soft" }): React.ReactElement {
+  return (
+    <span
+      className={cn(
+        "relative z-10 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-2 text-caption font-semibold leading-none tabular-nums",
+        tone === "primary" ? "bg-primary text-primary-foreground" : "bg-primary/25 text-sidebar-foreground",
+      )}
+    >
       {children}
-    </div>
+    </span>
   );
 }
 
@@ -136,31 +163,13 @@ export function SidebarNavItem({
     <Comp
       href={href}
       aria-current={isActive ? "page" : undefined}
-      className={cn(
-        // Active state matches the reference chrome: brand-colored icon +
-        // label with a thick indicator bar hugging the sidebar's outer edge
-        // (the `-right-4` cancels SidebarContent's px-4 inset) — no filled
-        // pill background.
-        "group relative flex h-11 items-center gap-3 rounded-md px-3 text-body-md font-medium transition-colors duration-fast ease-standard",
-        "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-        "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-        isActive
-          ? "font-semibold text-primary hover:bg-transparent hover:text-primary"
-          : "text-sidebar-foreground/60",
-        isCollapsed && "justify-center px-0",
-        className,
-      )}
+      className={cn(itemBase, isActive ? itemActive : itemIdle, isCollapsed && "justify-center px-0", className)}
       {...props}
     >
-      <Icon className="size-5 shrink-0" />
-      {!isCollapsed && <span className="flex-1 truncate">{label}</span>}
+      {isActive && <ActivePill />}
+      <Icon className="relative z-10 size-5 shrink-0" strokeWidth={1.8} />
+      {!isCollapsed && <span className="relative z-10 flex-1 truncate">{label}</span>}
       {!isCollapsed && badge}
-      {isActive && (
-        <span
-          aria-hidden="true"
-          className="absolute -right-4 top-1/2 h-8 w-1 -translate-y-1/2 rounded-l-full bg-primary"
-        />
-      )}
     </Comp>
   );
 
@@ -187,6 +196,8 @@ export interface SidebarNavCollapsibleProps {
   items: SidebarNavCollapsibleItem[];
   /** Whether any child route is currently active — drives the parent's active styling and the initial open state. */
   isActiveGroup: boolean;
+  /** Optional trailing pill on the group row, such as `New`. */
+  badge?: ReactNode;
   /** Fired when a child link (or, collapsed, the group itself) is clicked — closes the mobile slide-over nav. */
   onNavigate?: () => void;
   className?: string;
@@ -200,6 +211,7 @@ export function SidebarNavCollapsible({
   label,
   items,
   isActiveGroup,
+  badge,
   onNavigate,
   className,
 }: SidebarNavCollapsibleProps): React.ReactElement {
@@ -217,21 +229,10 @@ export function SidebarNavCollapsible({
         href={first ? first.href : "#"}
         aria-current={isActiveGroup ? "page" : undefined}
         onClick={onNavigate}
-        className={cn(
-          "group relative flex h-11 items-center justify-center rounded-md px-0 text-body-md font-medium transition-colors duration-fast ease-standard",
-          "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-          isActiveGroup ? "font-semibold text-primary hover:bg-transparent hover:text-primary" : "text-sidebar-foreground/60",
-          className,
-        )}
+        className={cn(itemBase, "justify-center px-0", isActiveGroup ? itemActive : itemIdle, className)}
       >
-        <Icon className="size-5 shrink-0" />
-        {isActiveGroup && (
-          <span
-            aria-hidden="true"
-            className="absolute -right-4 top-1/2 h-8 w-1 -translate-y-1/2 rounded-l-full bg-primary"
-          />
-        )}
+        {isActiveGroup && <ActivePill />}
+        <Icon className="relative z-10 size-5 shrink-0" strokeWidth={1.8} />
       </Link>
     );
     return (
@@ -248,24 +249,17 @@ export function SidebarNavCollapsible({
         type="button"
         onClick={() => setIsOpen((open) => !open)}
         aria-expanded={isOpen}
-        className={cn(
-          "group relative flex h-11 w-full items-center gap-3 rounded-md px-3 text-body-md font-medium transition-colors duration-fast ease-standard",
-          "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-          isActiveGroup ? "font-semibold text-primary hover:bg-transparent hover:text-primary" : "text-sidebar-foreground/60",
-        )}
+        className={cn(itemBase, "w-full", isActiveGroup ? "text-sidebar-accent-foreground hover:bg-sidebar-accent" : itemIdle)}
       >
-        <Icon className="size-5 shrink-0" />
+        <Icon className="size-5 shrink-0" strokeWidth={1.8} />
         <span className="flex-1 truncate text-left">{label}</span>
+        {badge}
         <ChevronDown
-          className={cn("size-4 shrink-0 transition-transform duration-fast ease-standard", isOpen && "rotate-180")}
+          className={cn(
+            "size-4 shrink-0 text-sidebar-muted transition-transform duration-fast ease-standard",
+            isOpen && "rotate-180",
+          )}
         />
-        {isActiveGroup && (
-          <span
-            aria-hidden="true"
-            className="absolute -right-4 top-1/2 h-8 w-1 -translate-y-1/2 rounded-l-full bg-primary"
-          />
-        )}
       </button>
       <AnimatePresence initial={false}>
         {isOpen && (
@@ -273,10 +267,10 @@ export function SidebarNavCollapsible({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: duration.fast, ease: easing.standard }}
+            transition={{ duration: duration.normal, ease: easing.emphasized }}
             className="overflow-hidden"
           >
-            <div className="flex flex-col gap-1 py-1 pl-4">
+            <div className="ml-[22px] flex flex-col gap-0.5 border-l border-sidebar-border py-1 pl-3">
               {items.map((item) => (
                 <Link
                   key={item.href}
@@ -284,14 +278,14 @@ export function SidebarNavCollapsible({
                   aria-current={item.isActive ? "page" : undefined}
                   onClick={onNavigate}
                   className={cn(
-                    "flex h-9 items-center gap-2.5 rounded-md px-3 text-body-sm font-medium transition-colors duration-fast ease-standard",
-                    "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-                    "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
-                    item.isActive ? "font-semibold text-primary" : "text-sidebar-foreground/60",
+                    "relative flex h-9 items-center gap-2.5 rounded-md px-3 text-body-sm font-medium transition-colors duration-fast ease-standard",
+                    "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-0",
+                    item.isActive ? itemActive : itemIdle,
                   )}
                 >
-                  <item.icon className="size-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  {item.isActive && <ActivePill />}
+                  <item.icon className="relative z-10 size-4 shrink-0" strokeWidth={1.8} />
+                  <span className="relative z-10 truncate">{item.label}</span>
                 </Link>
               ))}
             </div>
@@ -311,7 +305,7 @@ export function SidebarTrigger({ className }: { className?: string }): React.Rea
       onClick={toggle}
       aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
       className={cn(
-        "flex size-8 items-center justify-center rounded-md text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+        "flex size-8 items-center justify-center rounded-md text-sidebar-muted transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
         "focus-visible:!outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
         className,
       )}

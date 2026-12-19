@@ -64,7 +64,8 @@ export function MultiSelect({
           className={cn(
             "flex h-9 w-full items-center gap-1.5 overflow-hidden rounded-md border border-input bg-card px-2.5 py-1.5",
             "text-body-md transition-colors duration-fast ease-standard",
-            "focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
+            "focus-visible:outline-none focus-visible:border-ring focus-visible:ring-4 focus-visible:ring-ring/15 focus-visible:ring-offset-0",
+            "data-[state=open]:border-ring data-[state=open]:ring-4 data-[state=open]:ring-ring/15",
             "disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}
