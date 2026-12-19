@@ -41,11 +41,24 @@ from app.schemas.campaigns import (
     CampaignDashboardResponse,
     CampaignFunnelCounts,
     CampaignLeadResponse,
+    CampaignAutoPause,
+    CampaignMailboxFunnelRow,
+    CampaignMailboxPoolRequest,
+    CampaignMailboxPoolResponse,
+    CampaignMailboxResponse,
     CampaignResponse,
+    CampaignStepFunnelRow,
     CampaignStepRunResponse,
     CampaignUpdateRequest,
+    AudienceSourceRequest,
+    EnrollAudienceRequest,
+    EnrollAudienceResponse,
     EnrollByFilterRequest,
     EnrollLeadRequest,
+    LaunchChecklistItemResponse,
+    LaunchChecklistResponse,
+    PreflightResponse,
+    ResumeHeldResponse,
     SequenceCreateRequest,
     SequenceResponse,
     SequenceStepCreateRequest,
@@ -57,7 +70,11 @@ from app.schemas.common import ApiResponse
 from app.services.campaigns.campaign_scheduler_service import CampaignSchedulerService
 from app.services.campaigns.campaign_service import CampaignService
 from app.services.campaigns.enrollment_service import EnrollmentService
+from app.services.campaigns.launch_checklist import LaunchChecklistService
+from app.services.campaigns.mailbox_pool import MailboxPoolService
 from app.services.campaigns.sequence_service import SequenceService
+from app.services.email.mailbox_ramp_up import effective_daily_limit, ramp_up_cap
+from app.services.monitoring.campaign_health import CampaignHealthService, auto_pause_info
 
 campaigns_router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 sequences_router = APIRouter(prefix="/sequences", tags=["campaigns"])
@@ -204,6 +221,77 @@ async def archive_campaign(
     return ApiResponse(data=serialize_campaign(campaign), message="Campaign archived.")
 
 
+# ─── Campaigns: mailbox pool + launch checklist (M4) ─────────────────────────────
+
+
+async def _pool_response(db: AsyncSession, campaign) -> CampaignMailboxPoolResponse:
+    pool_service = MailboxPoolService(db)
+    has_rows = bool(await pool_service.pool_rows(campaign.id))
+    entries = await pool_service.pool(campaign)
+    assigned = await pool_service.assigned_counts(campaign.id)
+    mailboxes = []
+    for entry in entries:
+        mailbox = entry.mailbox
+        sent_today = await pool_service.sent_today(mailbox)
+        limit = effective_daily_limit(mailbox)
+        mailboxes.append(
+            CampaignMailboxResponse(
+                mailbox_id=str(mailbox.id), name=mailbox.name,
+                email_address=mailbox.external_account_email or (mailbox.config or {}).get("username"),
+                weight=entry.weight, is_active=mailbox.is_active, daily_limit=limit,
+                ramp_up_daily_cap=ramp_up_cap(mailbox), sent_today=sent_today,
+                remaining_today=max(limit - sent_today, 0), assigned_leads=assigned.get(mailbox.id, 0),
+            )
+        )
+    source = "pool" if has_rows else ("campaign_mailbox" if entries else "default")
+    return CampaignMailboxPoolResponse(source=source, mailboxes=mailboxes)
+
+
+@campaigns_router.get("/{campaign_id}/mailboxes", response_model=ApiResponse[CampaignMailboxPoolResponse])
+async def get_campaign_mailbox_pool(
+    campaign_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CampaignMailboxPoolResponse]:
+    campaign = await CampaignService(db).require_campaign(campaign_id, user.organization_id)
+    return ApiResponse(data=await _pool_response(db, campaign))
+
+
+@campaigns_router.put("/{campaign_id}/mailboxes", response_model=ApiResponse[CampaignMailboxPoolResponse])
+async def set_campaign_mailbox_pool(
+    campaign_id: uuid.UUID,
+    payload: CampaignMailboxPoolRequest,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CampaignMailboxPoolResponse]:
+    service = CampaignService(db)
+    campaign = await service.require_campaign(campaign_id, user.organization_id)
+    await service.set_mailbox_pool(
+        campaign, [(entry.mailbox_id, entry.weight) for entry in payload.mailboxes], actor=user
+    )
+    campaign = await service.require_campaign(campaign_id, user.organization_id)
+    return ApiResponse(data=await _pool_response(db, campaign), message="Mailbox pool saved.")
+
+
+@campaigns_router.get("/{campaign_id}/launch-checklist", response_model=ApiResponse[LaunchChecklistResponse])
+async def get_campaign_launch_checklist(
+    campaign_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[LaunchChecklistResponse]:
+    campaign = await CampaignService(db).require_campaign(campaign_id, user.organization_id)
+    checklist = await LaunchChecklistService(db).build(campaign)
+    return ApiResponse(
+        data=LaunchChecklistResponse(
+            ready=checklist.ready,
+            items=[
+                LaunchChecklistItemResponse(key=i.key, label=i.label, passed=i.passed, detail=i.detail)
+                for i in checklist.items
+            ],
+        )
+    )
+
+
 # ─── Campaigns: sequences sub-resource ────────────────────────────────────────────
 
 
@@ -270,6 +358,46 @@ async def enroll_by_filter(
     return ApiResponse(data=result, message=f"{result.enrolled_count} of {result.requested_count} leads enrolled.")
 
 
+@campaigns_router.post("/{campaign_id}/enroll/preflight", response_model=ApiResponse[PreflightResponse])
+async def enroll_preflight(
+    campaign_id: uuid.UUID,
+    payload: AudienceSourceRequest,
+    user: User = Depends(require_permission("campaigns", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[PreflightResponse]:
+    """Read-only report: how many of the selected leads are ready to email,
+    and why each of the others would be left out."""
+    report = await EnrollmentService(db).preflight(user.organization_id, campaign_id, payload, actor=user)
+    return ApiResponse(data=report)
+
+
+@campaigns_router.post("/{campaign_id}/enroll/audience", response_model=ApiResponse[EnrollAudienceResponse])
+async def enroll_audience(
+    campaign_id: uuid.UUID,
+    payload: EnrollAudienceRequest,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[EnrollAudienceResponse]:
+    """Enroll from a list, a segment, a lead filter or chosen leads: runs the
+    pre-flight and enrolls only the ready leads."""
+    result = await EnrollmentService(db).enroll_audience(user.organization_id, campaign_id, payload, actor=user)
+    return ApiResponse(
+        data=result,
+        message=f"{result.enrolled_count} of {result.requested_count} enrolled; {result.skipped_count} left out.",
+    )
+
+
+@campaigns_router.post("/{campaign_id}/leads/resume-held", response_model=ApiResponse[ResumeHeldResponse])
+async def resume_held_leads(
+    campaign_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[ResumeHeldResponse]:
+    """Re-check leads held by the verification gate; resume those that pass now."""
+    result = await EnrollmentService(db).resume_held(user.organization_id, campaign_id, actor=user)
+    return ApiResponse(data=result, message=f"{result.resumed_count} lead(s) resumed.")
+
+
 @campaigns_router.get("/{campaign_id}/leads", response_model=ApiResponse[list[CampaignLeadResponse]])
 async def list_campaign_leads(
     campaign_id: uuid.UUID,
@@ -315,6 +443,7 @@ async def get_campaign_dashboard(
 
     runs = CampaignStepRunRepository(db)
     run_counts = step_run_counts(await runs.status_counts(campaign_id))
+    health = CampaignHealthService(db)
     next_action_at = await CampaignLeadRepository(db).next_action_at_for_campaign(campaign_id)
 
     return ApiResponse(
@@ -332,6 +461,9 @@ async def get_campaign_dashboard(
             is_running=bool(
                 run_counts.processing or run_counts.ai_processing or run_counts.sending
             ),
+            by_mailbox=[CampaignMailboxFunnelRow(**row) for row in await health.funnel_by_mailbox(campaign)],
+            by_step=[CampaignStepFunnelRow(**row) for row in await health.funnel_by_step(campaign)],
+            auto_paused=CampaignAutoPause(**auto_pause) if (auto_pause := auto_pause_info(campaign)) else None,
         )
     )
 
@@ -453,6 +585,16 @@ async def unenroll_campaign_lead(
         user.organization_id, campaign_lead_id, reason=reason, actor=user
     )
     return ApiResponse(data=serialize_campaign_lead(campaign_lead), message="Lead unenrolled.")
+
+
+@campaign_leads_router.post("/{campaign_lead_id}/resume", response_model=ApiResponse[CampaignLeadResponse])
+async def resume_campaign_lead(
+    campaign_lead_id: uuid.UUID,
+    user: User = Depends(require_permission("campaigns", "update")),
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[CampaignLeadResponse]:
+    campaign_lead = await EnrollmentService(db).resume(user.organization_id, campaign_lead_id, actor=user)
+    return ApiResponse(data=serialize_campaign_lead(campaign_lead), message="Sequence resumed.")
 
 
 @campaign_leads_router.get("/{campaign_lead_id}", response_model=ApiResponse[CampaignLeadResponse])

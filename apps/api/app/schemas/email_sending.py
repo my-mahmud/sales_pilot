@@ -69,6 +69,11 @@ class OutboxEmailResponse(BaseModel):
     scheduled_at: datetime | None
     sent_at: datetime | None
     created_at: datetime
+    # Links a sent email to its inbox thread and says where it came from.
+    conversation_id: str | None = None
+    mailbox_id: str | None = None
+    source: str | None = None  # campaign, manual, manual_reply, external
+    campaign_lead_id: str | None = None
 
 
 class EmailSenderConnectRequest(BaseModel):
@@ -125,6 +130,12 @@ class CreateSenderMailboxRequest(BaseModel):
     reply_to: str | None = Field(default=None, max_length=255)
     is_default: bool = False
     daily_send_limit: int | None = Field(default=None, ge=1, le=10_000)
+    # Ramp-up: a new mailbox climbs a weekly cap before its full daily limit.
+    # Switch off only for a mailbox that was already warmed elsewhere.
+    ramp_up_enabled: bool | None = None
+    # "This mailbox was already warmed elsewhere": satisfies the launch
+    # checklist's warm-up item without switching ramp-up off.
+    warmup_confirmed: bool | None = None
 
     # ─── Inbound (IMAP) ────────────────────────────────────────────────────
     # Turning this on is what makes prospect replies reach SalesPilot: the
@@ -139,6 +150,12 @@ class CreateSenderMailboxRequest(BaseModel):
     imap_username: str | None = Field(default=None, max_length=255)
     imap_password: str | None = Field(default=None, min_length=1, max_length=512)
     imap_folder: str | None = Field(default=None, max_length=255)
+    # Also read the Spam/Junk folder for replies Gmail filed as spam. None =
+    # the provider default (on for Gmail, Outlook and Zoho).
+    inbound_spam_enabled: bool | None = None
+    # The tag(s) your warmup tool puts in its emails; mail containing one is
+    # skipped so warmup never shows up as replies or leads.
+    warmup_filter_keywords: list[str] | None = Field(default=None, max_length=20)
 
     # One validator covering both fields — `field_validator` returns a
     # descriptor proxy rather than the original function, so calling it twice
@@ -165,6 +182,12 @@ class UpdateSenderMailboxRequest(BaseModel):
     reply_to: str | None = Field(default=None, max_length=255)
     is_active: bool | None = None
     daily_send_limit: int | None = Field(default=None, ge=1, le=10_000)
+    # Ramp-up: a new mailbox climbs a weekly cap before its full daily limit.
+    # Switch off only for a mailbox that was already warmed elsewhere.
+    ramp_up_enabled: bool | None = None
+    # "This mailbox was already warmed elsewhere": satisfies the launch
+    # checklist's warm-up item without switching ramp-up off.
+    warmup_confirmed: bool | None = None
 
     inbound_enabled: bool | None = None
     imap_host: str | None = Field(default=None, max_length=255)
@@ -173,6 +196,12 @@ class UpdateSenderMailboxRequest(BaseModel):
     imap_username: str | None = Field(default=None, max_length=255)
     imap_password: str | None = Field(default=None, min_length=1, max_length=512)
     imap_folder: str | None = Field(default=None, max_length=255)
+    # Also read the Spam/Junk folder for replies Gmail filed as spam. None =
+    # the provider default (on for Gmail, Outlook and Zoho).
+    inbound_spam_enabled: bool | None = None
+    # The tag(s) your warmup tool puts in its emails; mail containing one is
+    # skipped so warmup never shows up as replies or leads.
+    warmup_filter_keywords: list[str] | None = Field(default=None, max_length=20)
 
     _validate_encryption_type = field_validator("encryption_type", "imap_encryption")(_validate_encryption_type)
 
@@ -190,6 +219,19 @@ class SenderMailboxResponse(BaseModel):
     is_default: bool
     is_active: bool
     daily_send_limit: int | None
+    ramp_up_enabled: bool = True
+    #: Today's ramp-up cap; None once ramp-up is finished or switched off.
+    ramp_up_daily_cap: int | None = None
+    #: What the mailbox may send today: its limit, lowered by ramp-up.
+    effective_daily_limit: int | None = None
+    warmup_confirmed: bool = False
+    # Health (M5): healthy | warning | paused, a 0-100 score and why.
+    health_status: str = "healthy"
+    health_score: int | None = None
+    health_reason: str | None = None
+    health_checked_at: str | None = None
+    health_paused_at: str | None = None
+    health_metrics: dict | None = None
     # Inbound status. No secret is ever projected here — only whether
     # polling is on, where it points, and how the last poll went, so the
     # settings screen can show "receiving replies" or the reason it isn't.
@@ -201,6 +243,10 @@ class SenderMailboxResponse(BaseModel):
     imap_folder: str | None
     inbound_last_polled_at: str | None
     inbound_last_error: str | None
+    inbound_spam_enabled: bool | None = None
+    inbound_spam_folder: str | None = None
+    inbound_spam_last_error: str | None = None
+    warmup_filter_keywords: list[str] = []
     created_at: datetime
     updated_at: datetime
 
@@ -229,6 +275,37 @@ class MailboxDailyActivityResponse(BaseModel):
     last_activity_at: datetime | None
     daily_limit: int
     remaining: int
+    # Health (M5 "Mailboxes" view).
+    ramp_up_daily_cap: int | None = None
+    health_status: str = "healthy"
+    health_score: int | None = None
+    health_reason: str | None = None
+    health_checked_at: str | None = None
+    #: Replies found in the Spam folder today (a deliverability warning).
+    spam_replies_today: int = 0
+    inbound_enabled: bool = False
+    inbound_last_success_at: str | None = None
+    inbound_last_error: str | None = None
+
+
+class SendingDomainCheck(BaseModel):
+    status: str
+    detail: str
+    value: str | list[str] | None = None
+
+
+class SendingDomainResponse(BaseModel):
+    id: str
+    domain: str
+    status: str
+    dkim_selectors: list[str] | None
+    checks: dict[str, SendingDomainCheck]
+    last_checked_at: datetime | None
+
+
+class UpdateSendingDomainRequest(BaseModel):
+    #: DKIM selectors to try for this domain; empty/None = the default list.
+    dkim_selectors: list[str] | None = Field(default=None, max_length=10)
 
 
 class UnsubscribeInfoResponse(BaseModel):

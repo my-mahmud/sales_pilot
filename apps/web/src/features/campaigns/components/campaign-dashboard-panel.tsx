@@ -2,12 +2,18 @@
 
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ErrorState } from "@/components/ui/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import { BarChart3, Bot, Clock3, Mail, MessageSquare, Send, Target, Workflow } from "@/icons";
+import { AlertTriangle, BarChart3, Bot, Clock3, Mail, MessageSquare, Send, Target, Workflow } from "@/icons";
 import { formatInTimeZone } from "@/lib/timezone";
 import { useCampaignDashboard } from "../hooks/use-campaign-dashboard";
-import type { CampaignFunnelCounts, CampaignStepRunCounts } from "../types";
+import type {
+  CampaignFunnelCounts,
+  CampaignMailboxFunnelRow,
+  CampaignStepFunnelRow,
+  CampaignStepRunCounts,
+} from "../types";
 
 const FUNNEL_STAGES: { key: keyof CampaignFunnelCounts; label: string; color: string }[] = [
   { key: "enrolled", label: "Enrolled", color: "hsl(var(--info))" },
@@ -55,6 +61,78 @@ export interface CampaignDashboardPanelProps {
   live?: boolean;
 }
 
+function Num({ value, danger = false }: { value: number; danger?: boolean }): React.ReactElement {
+  return (
+    <TableCell className={danger && value > 0 ? "text-right tabular-nums font-medium text-danger" : "text-right tabular-nums"}>
+      {value}
+    </TableCell>
+  );
+}
+
+function MailboxFunnelTable({ rows }: { rows: CampaignMailboxFunnelRow[] }): React.ReactElement {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Mailbox</TableHead>
+          <TableHead className="text-right">Enrolled</TableHead>
+          <TableHead className="text-right">Sent</TableHead>
+          <TableHead className="text-right">Opened</TableHead>
+          <TableHead className="text-right">Replied</TableHead>
+          <TableHead className="text-right">Interested</TableHead>
+          <TableHead className="text-right">Meetings</TableHead>
+          <TableHead className="text-right">Bounced</TableHead>
+          <TableHead className="text-right">Unsubscribed</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row) => (
+          <TableRow key={row.mailbox_id ?? "unsent"}>
+            <TableCell className={row.mailbox_id ? "font-medium" : "text-muted-foreground"}>{row.mailbox_label}</TableCell>
+            <Num value={row.enrolled} />
+            <Num value={row.sent} />
+            <Num value={row.opened} />
+            <Num value={row.replied} />
+            <Num value={row.interested} />
+            <Num value={row.meeting_booked} />
+            <Num value={row.bounced} danger />
+            <Num value={row.unsubscribed} />
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function StepFunnelTable({ rows }: { rows: CampaignStepFunnelRow[] }): React.ReactElement {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Step</TableHead>
+          <TableHead className="text-right">Sent</TableHead>
+          <TableHead className="text-right">Opened</TableHead>
+          <TableHead className="text-right">Replied</TableHead>
+          <TableHead className="text-right">Bounced</TableHead>
+          <TableHead className="text-right">Unsubscribed</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map((row) => (
+          <TableRow key={row.step_id}>
+            <TableCell className="font-medium">Step {row.step_order}</TableCell>
+            <Num value={row.sent} />
+            <Num value={row.opened} />
+            <Num value={row.replied} />
+            <Num value={row.bounced} danger />
+            <Num value={row.unsubscribed} />
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
 export function CampaignDashboardPanel({
   campaignId,
   timezone = "UTC",
@@ -85,8 +163,24 @@ export function CampaignDashboardPanel({
     color: stage.color,
   }));
 
+  const byMailbox = dashboard.by_mailbox ?? [];
+  const byStep = dashboard.by_step ?? [];
+
   return (
     <div className="flex flex-col gap-6">
+      {dashboard.auto_paused && dashboard.status === "paused" ? (
+        <div role="alert" className="flex gap-3 rounded-lg border border-danger/40 bg-danger-soft/40 p-4">
+          <AlertTriangle className="mt-0.5 size-5 shrink-0 text-danger" />
+          <div className="flex flex-col gap-1 text-body-sm">
+            <p className="font-medium text-foreground">Paused automatically: {dashboard.auto_paused.reason}.</p>
+            <p className="text-muted-foreground">
+              Bounced leads came from: {dashboard.auto_paused.lead_sources}. Clean or re-verify that list, then
+              resume the campaign.
+            </p>
+          </div>
+        </div>
+      ) : null}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         <StatTile icon={Target} label="Total enrolled" value={String(dashboard.total_enrolled)} />
         <StatTile icon={Mail} label="Emails sent today" value={String(dashboard.emails_sent)} />
@@ -184,6 +278,34 @@ export function CampaignDashboardPanel({
           </div>
         </CardContent>
       </Card>
+
+      {byMailbox.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Mail className="size-4" />
+              By mailbox
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <MailboxFunnelTable rows={byMailbox} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {byStep.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Workflow className="size-4" />
+              By step
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="overflow-x-auto">
+            <StepFunnelTable rows={byStep} />
+          </CardContent>
+        </Card>
+      ) : null}
     </div>
   );
 }

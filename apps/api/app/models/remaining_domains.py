@@ -396,6 +396,44 @@ class Integration(BaseModel):
     )
 
 
+class SendingDomain(BaseModel):
+    """A domain the organization sends cold email from (M5 monitoring).
+
+    One row per domain of a connected sending mailbox. The DNS checker
+    (`DomainDnsService`, every 6 h and on demand) fills `checks` with one
+    result per record (SPF, DKIM, DMARC, MX) and rolls them up into
+    `status`: pass (all good), warn (works but weak, e.g. DMARC p=none) or
+    fail (a record is missing or broken). `alerted_status` remembers what
+    was last alerted on, so a domain that stays broken alerts once."""
+    __tablename__ = "sending_domains"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    domain: Mapped[str] = mapped_column(String(255), nullable=False)
+    dkim_selectors: Mapped[Optional[list]] = mapped_column(
+        JSONB, nullable=True,
+        comment="DKIM selectors to look up for this domain; NULL = the platform's default list."
+    )
+    status: Mapped[str] = mapped_column(
+        String(10), default="unknown", server_default=text("'unknown'"), nullable=False,
+        comment="pass, warn, fail or unknown (never checked)."
+    )
+    checks: Mapped[Optional[dict]] = mapped_column(
+        JSONB, nullable=True,
+        comment="Per record: {spf|dkim|dmarc|mx: {status, detail, value}}."
+    )
+    last_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    alerted_status: Mapped[Optional[str]] = mapped_column(
+        String(10), nullable=True, comment="Status last alerted on; an alert fires only when it changes to fail."
+    )
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "domain", name="uq_sending_domain_org_domain"),
+    )
+
+
 class AuditLog(BaseModel):
     """
     Immutable audit trail for security-sensitive and business-critical actions.

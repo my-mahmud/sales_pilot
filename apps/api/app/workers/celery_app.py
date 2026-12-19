@@ -211,6 +211,20 @@ celery_app.conf.update(
             "task": "icp.score_new_records",
             "schedule": 60.0,
         },
+        # Sending health (M5): mailbox health score, IMAP failure alert,
+        # domain DNS checks. All on the `metrics` queue via "metrics.*".
+        "evaluate-mailbox-health": {
+            "task": "metrics.evaluate_mailbox_health",
+            "schedule": 3600.0,
+        },
+        "check-inbound-polling": {
+            "task": "metrics.check_inbound_polling",
+            "schedule": 300.0,
+        },
+        "check-sending-domains": {
+            "task": "metrics.check_sending_domains",
+            "schedule": crontab(minute=15, hour="*/6"),
+        },
         "billing-dunning-check": {
             "task": "billing.dunning_check",
             "schedule": crontab(hour=3, minute=0),
@@ -236,6 +250,7 @@ from app.workers import (  # noqa: E402
     inbox_tasks,  # noqa: F401
     lead_source_tasks,  # noqa: F401
     meeting_tasks,  # noqa: F401
+    monitoring_tasks,  # noqa: F401
     research_tasks,  # noqa: F401
     verification_tasks,  # noqa: F401
 )

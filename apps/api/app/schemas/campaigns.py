@@ -2,8 +2,9 @@
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.enums import (
     CampaignLeadStatusEnum,
@@ -49,6 +50,11 @@ class CampaignCreateRequest(BaseModel):
     send_start_hour: int = Field(default=9, ge=0, le=23)
     send_end_hour: int = Field(default=17, ge=0, le=23)
     owner_id: uuid.UUID | None = None
+    audience_rules: "AudienceRulesPayload | None" = Field(
+        default=None,
+        description="Who may receive this campaign's email. Omitted fields take the safe defaults "
+        "(only verified addresses, no role addresses, skip leads emailed in the last 30 days).",
+    )
     requires_approval: bool = Field(
         default=True,
         description="Full-automation gate. True (default, safe): sequence email steps are left as "
@@ -118,6 +124,7 @@ class CampaignUpdateRequest(BaseModel):
     send_end_hour: int | None = Field(default=None, ge=0, le=23)
     owner_id: uuid.UUID | None = None
     requires_approval: bool | None = None
+    audience_rules: "AudienceRulesPayload | None" = None
     respect_send_window: bool | None = None
     autonomous_replies: bool | None = None
     scheduled_start_at: datetime | None = None
@@ -160,6 +167,9 @@ class CampaignResponse(BaseModel):
     send_start_hour: int
     send_end_hour: int
     requires_approval: bool
+    #: Who may receive this campaign's email; null for a campaign created
+    #: before audience rules existed (no send-time verification gate).
+    audience_rules: "AudienceRulesResponse | None" = None
     respect_send_window: bool
     autonomous_replies: bool
     scheduled_start_at: datetime | None
@@ -332,6 +342,139 @@ class BulkEnrollResponse(BaseModel):
     errors: list[str]
 
 
+# ─── Audience enrollment (pre-flight + enroll by list/segment/filter/ids) ─────────
+
+AUDIENCE_MAX_LEADS = 10_000
+
+
+class AudienceRulesPayload(BaseModel):
+    """Overrides for the campaign's audience rules; omitted fields keep the
+    campaign's stored value (or the safe default)."""
+
+    require_verified: bool | None = None
+    allow_catch_all: bool | None = None
+    max_verification_age_days: int | None = Field(default=None, ge=0, le=365)
+    skip_active_elsewhere: bool | None = None
+    recent_contact_days: int | None = Field(default=None, ge=0, le=365)
+    skip_role_addresses: bool | None = None
+
+
+class AudienceRulesResponse(BaseModel):
+    require_verified: bool
+    allow_catch_all: bool
+    max_verification_age_days: int
+    skip_active_elsewhere: bool
+    recent_contact_days: int
+    skip_role_addresses: bool
+
+
+class AudienceSourceRequest(BaseModel):
+    """Where the leads come from. `ids`: lead_ids. `filter`: the Leads-list
+    filters. `list` / `segment`: source_id, read through the audience
+    contract; each contact maps to its most recently updated lead."""
+
+    source: Literal["ids", "filter", "list", "segment"]
+    source_id: uuid.UUID | None = None
+    lead_ids: list[uuid.UUID] | None = Field(default=None, max_length=AUDIENCE_MAX_LEADS)
+    filters: EnrollByFilterRequest | None = None
+    rules: AudienceRulesPayload | None = None
+
+    @model_validator(mode="after")
+    def _check_source(self) -> "AudienceSourceRequest":
+        if self.source in ("list", "segment") and self.source_id is None:
+            raise ValueError(f"source_id is required when source is '{self.source}'.")
+        if self.source == "ids" and not self.lead_ids:
+            raise ValueError("lead_ids is required when source is 'ids'.")
+        return self
+
+
+class EnrollAudienceRequest(AudienceSourceRequest):
+    sequence_id: uuid.UUID | None = None
+
+
+class PreflightLeadSample(BaseModel):
+    lead_id: str
+    full_name: str
+    email: str | None
+
+
+class PreflightReasonCount(BaseModel):
+    reason: str
+    label: str
+    count: int
+    #: Up to 20 of the excluded leads, so the user can see who they are.
+    samples: list[PreflightLeadSample]
+
+
+class PreflightResponse(BaseModel):
+    total_selected: int
+    ready_count: int
+    excluded_count: int
+    excluded: list[PreflightReasonCount]
+    #: Leads that running email verification could make ready ("Verify now").
+    needs_verification_lead_ids: list[str]
+    contacts_without_lead: int
+    rules: AudienceRulesResponse
+
+
+class EnrollAudienceResponse(BulkEnrollResponse):
+    preflight: PreflightResponse
+
+
+class ResumeHeldResponse(BaseModel):
+    resumed_count: int
+    still_held_count: int
+
+
+# ─── Mailbox pool + launch checklist (M4) ─────────────────────────────────────────
+
+
+class CampaignMailboxEntry(BaseModel):
+    mailbox_id: uuid.UUID
+    #: Relative share of new leads (1-10). Two mailboxes at weight 1 split evenly.
+    weight: int = Field(default=1, ge=1, le=10)
+
+
+class CampaignMailboxPoolRequest(BaseModel):
+    #: The whole pool; replaces what is there. Empty = no pool (the campaign's
+    #: own mailbox, then the org default, is used).
+    mailboxes: list[CampaignMailboxEntry] = Field(default_factory=list, max_length=25)
+
+
+class CampaignMailboxResponse(BaseModel):
+    mailbox_id: str
+    name: str
+    email_address: str | None
+    weight: int
+    is_active: bool
+    #: Today's sending allowance: the mailbox's limit, lowered by ramp-up.
+    daily_limit: int
+    ramp_up_daily_cap: int | None
+    sent_today: int
+    remaining_today: int
+    #: Leads of this campaign pinned to this mailbox.
+    assigned_leads: int
+
+
+class CampaignMailboxPoolResponse(BaseModel):
+    #: "pool" (campaign_mailboxes), "campaign_mailbox" (the old single
+    #: sender_mailbox_id) or "default" (nothing chosen: org default).
+    source: str
+    mailboxes: list[CampaignMailboxResponse]
+
+
+class LaunchChecklistItemResponse(BaseModel):
+    key: str
+    label: str
+    passed: bool
+    detail: str
+
+
+class LaunchChecklistResponse(BaseModel):
+    ready: bool
+    items: list[LaunchChecklistItemResponse]
+
+
 class CampaignLeadLeadSummary(BaseModel):
     id: str
     full_name: str
@@ -354,6 +497,10 @@ class CampaignLeadResponse(BaseModel):
     enrolled_at: datetime
     completed_at: datetime | None
     opted_out_at: datetime | None
+    #: Why the scheduler last stopped on this lead ("Held: ..." = verification gate).
+    last_error: str | None = None
+    #: Mailbox this lead is pinned to (set on its first email, never changed).
+    assigned_mailbox_id: str | None = None
 
 
 # ─── Dashboard ───────────────────────────────────────────────────────────────────
@@ -375,6 +522,38 @@ class CampaignStepRunCounts(BaseModel):
     cancelled: int = 0
 
 
+class CampaignMailboxFunnelRow(BaseModel):
+    """One mailbox's share of the campaign (M5): leads pinned to it and what
+    happened to them. `mailbox_id` None = leads not emailed yet."""
+    mailbox_id: str | None
+    mailbox_label: str
+    enrolled: int
+    sent: int
+    opened: int
+    replied: int
+    interested: int
+    meeting_booked: int
+    bounced: int
+    unsubscribed: int
+
+
+class CampaignStepFunnelRow(BaseModel):
+    step_id: str
+    step_order: int
+    sent: int
+    opened: int
+    replied: int
+    bounced: int
+    unsubscribed: int
+
+
+class CampaignAutoPause(BaseModel):
+    """Set when the bounce guard paused the campaign (M5)."""
+    reason: str
+    at: str
+    lead_sources: str
+
+
 class CampaignDashboardResponse(BaseModel):
     campaign_id: str
     status: str
@@ -391,6 +570,9 @@ class CampaignDashboardResponse(BaseModel):
     next_action_at: datetime | None = None
     last_activity_at: datetime | None = None
     is_running: bool = False
+    by_mailbox: list[CampaignMailboxFunnelRow] = Field(default_factory=list)
+    by_step: list[CampaignStepFunnelRow] = Field(default_factory=list)
+    auto_paused: CampaignAutoPause | None = None
 
 
 # ─── Monitoring ──────────────────────────────────────────────────────────────────
@@ -434,3 +616,9 @@ class CampaignStepRunsQuery(BaseModel):
     status: list[str] | None = None
     page: int = 1
     page_size: int = 50
+
+
+# Forward references to the audience-rule models defined above.
+CampaignCreateRequest.model_rebuild()
+CampaignUpdateRequest.model_rebuild()
+CampaignResponse.model_rebuild()

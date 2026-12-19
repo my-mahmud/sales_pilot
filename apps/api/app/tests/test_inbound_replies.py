@@ -283,7 +283,7 @@ def test_html_only_reply_still_yields_body_text() -> None:
 
 def test_out_of_office_is_flagged_as_auto_response() -> None:
     parsed = parse_raw_message(_raw_reply(extra_headers="Auto-Submitted: auto-replied"))
-    assert parsed.auto_response_type == "auto-replied"
+    assert parsed.auto_response_type == "out_of_office"
 
     human = parse_raw_message(_raw_reply())
     assert human.auto_response_type is None
@@ -726,3 +726,43 @@ async def test_interested_reply_without_connected_calendar_proposes_nothing(
     assert confirmed == 0
     # And nothing extra was sent.
     assert len(_RecordingSenderClient.sent) == 1
+
+
+async def test_interested_reply_raises_an_instant_alert(
+    client: AsyncClient, db: AsyncSession, eager_ai, monkeypatch
+) -> None:
+    """M5: an interested reply notifies the lead's owner in the app and by
+    email straight away."""
+    from app.models.remaining_domains import Notification
+    from app.services.communication.inbound_email_service import InboundEmailService
+
+    emailed: list[dict] = []
+
+    async def fake_send_email(**kwargs) -> None:
+        emailed.append(kwargs)
+
+    monkeypatch.setattr("app.services.email_service.send_email", fake_send_email)
+    monkeypatch.setattr("app.workers.inbox_tasks.process_interested_reply.apply_async", lambda *a, **k: None)
+    await register_user(client)
+    lead = await _create_lead(client)
+    sent = await _compose_and_send(client, lead["id"])
+    original = await db.scalar(select(Email).where(Email.id == uuid.UUID(sent["id"])))
+
+    message = await InboundEmailService(db).ingest_parsed_reply(
+        parse_raw_message(_raw_reply(in_reply_to=original.external_message_id), delivered_to=original.from_email)
+    )
+    await db.refresh(message)
+    assert message.reply_classification == "interested"
+
+    [alert] = list(
+        await db.scalars(
+            select(Notification).where(
+                Notification.organization_id == message.organization_id,
+                Notification.notification_type == "interested_reply",
+            )
+        )
+    )
+    assert alert.action_url == f"/inbox?conversation={message.conversation_id}"
+    assert alert.entity_id == message.id
+    alerts = [mail for mail in emailed if mail["subject"].startswith("SalesPilot alert:")]
+    assert len(alerts) == 1 and "interested" in alerts[0]["subject"]

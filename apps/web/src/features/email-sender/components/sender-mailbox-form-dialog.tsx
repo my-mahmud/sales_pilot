@@ -50,6 +50,8 @@ function toFormValues(mailbox?: SenderMailboxResponse): SenderMailboxFormValues 
     reply_to: mailbox?.reply_to ?? "",
     is_default: mailbox?.is_default ?? false,
     daily_send_limit: mailbox?.daily_send_limit ?? "",
+    ramp_up_enabled: mailbox?.ramp_up_enabled ?? true,
+    warmup_confirmed: mailbox?.warmup_confirmed ?? false,
     inbound_enabled: mailbox?.inbound_enabled ?? false,
     imap_host: mailbox?.imap_host ?? "",
     imap_port: mailbox?.imap_port ?? "",
@@ -104,6 +106,7 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
     // Omitted (not blank) so the API's `exclude_unset` update semantics leave
     // stored IMAP settings alone when inbound is untouched, and so a blank
     // password keeps the existing one rather than clearing it.
+    const warmup = { ramp_up_enabled: values.ramp_up_enabled, warmup_confirmed: values.warmup_confirmed };
     const inbound = {
       inbound_enabled: values.inbound_enabled,
       imap_host: values.imap_host || undefined,
@@ -125,6 +128,7 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
             encryption_type: values.encryption_type,
             from_name: values.from_name || undefined, reply_to: values.reply_to || undefined,
             daily_send_limit: values.daily_send_limit ? Number(values.daily_send_limit) : undefined,
+            ...warmup,
             ...inbound,
           },
         });
@@ -140,6 +144,7 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
           from_name: values.from_name || undefined, reply_to: values.reply_to || undefined,
           is_default: values.is_default,
           daily_send_limit: values.daily_send_limit ? Number(values.daily_send_limit) : undefined,
+          ...warmup,
           ...inbound,
         });
       }
@@ -341,6 +346,43 @@ export function SenderMailboxFormDialog({ open, onOpenChange, mailbox }: SenderM
                 </FormItem>
               )}
             />
+
+            <div className="flex flex-col gap-4 rounded-lg border border-border p-3">
+              <FormField
+                control={form.control}
+                name="ramp_up_enabled"
+                render={({ field }) => (
+                  <FormItem className="flex flex-row items-center justify-between gap-4">
+                    <div className="flex flex-col gap-1">
+                      <FormLabel className="text-body-sm font-medium">Ramp-up</FormLabel>
+                      <p className="text-caption text-muted-foreground">
+                        Start at 10 sends a day and climb weekly to the full limit. Leave on for new mailboxes.
+                      </p>
+                    </div>
+                    <FormControl>
+                      <Switch checked={field.value} onCheckedChange={field.onChange} />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="warmup_confirmed"
+                render={({ field }) => (
+                  <FormItem className="flex flex-row items-center justify-between gap-4">
+                    <div className="flex flex-col gap-1">
+                      <FormLabel className="text-body-sm font-medium">Already warmed up</FormLabel>
+                      <p className="text-caption text-muted-foreground">
+                        Campaigns need a mailbox at least 14 days old. Turn this on if it was warmed up elsewhere.
+                      </p>
+                    </div>
+                    <FormControl>
+                      <Switch checked={field.value} onCheckedChange={field.onChange} />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+            </div>
 
             <div className="flex flex-col gap-4 rounded-lg border border-border p-3">
               <FormField

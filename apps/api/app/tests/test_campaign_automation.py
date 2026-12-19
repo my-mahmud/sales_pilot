@@ -114,7 +114,10 @@ async def _create_campaign(client: AsyncClient, **overrides) -> dict:
         "name": f"Campaign {uuid.uuid4().hex[:8]}", "goal": "Book demos",
         "send_days": ["monday", "tuesday", "wednesday", "thursday", "friday"],
         "send_start_hour": 0, "send_end_hour": 23, "daily_send_limit": 50,
-        "requires_approval": False, "respect_send_window": False, **overrides,
+        "requires_approval": False, "respect_send_window": False, 
+        # These tests are about scheduling, not audience rules: the leads
+        # they create are never verified.
+        "audience_rules": {"require_verified": False}, **overrides,
     }
     response = await client.post("/api/v1/campaigns", json=payload)
     assert response.status_code == 201, response.text
@@ -611,6 +614,8 @@ async def test_mailbox_daily_activity_counts_a_campaign_send(
             "name": "Sales", "email_address": "sales@example.com", "host": "smtp.example.com",
             "port": 587, "username": "sales@example.com", "password": "correct-horse",
             "encryption_type": "starttls", "daily_send_limit": 100,
+            # A warmed mailbox: the limit read back is its own, not a ramp-up cap.
+            "ramp_up_enabled": False,
         },
     )
     assert created.status_code == 201, created.text

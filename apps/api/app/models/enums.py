@@ -309,6 +309,29 @@ class ReplyClassificationEnum(str, enum.Enum):
     UNKNOWN = "unknown"
 
 
+class MessageKindEnum(str, enum.Enum):
+    """What an inbound message IS, decided at ingest before any AI runs.
+    Only `reply` and `unsubscribe` are the prospect speaking; the rest are
+    machines and must never count as a reply or stop a sequence."""
+
+    REPLY = "reply"
+    AUTO_REPLY = "auto_reply"  # out-of-office / vacation responder
+    BOUNCE = "bounce"  # delivery-failure notification (DSN)
+    UNSUBSCRIBE = "unsubscribe"  # a reply asking to be removed
+    UNMATCHED = "unmatched"  # couldn't be linked to anything we sent
+
+
+class MessageFolderEnum(str, enum.Enum):
+    INBOX = "inbox"
+    SPAM = "spam"
+
+
+class BounceTypeEnum(str, enum.Enum):
+    HARD = "hard"  # address doesn't exist / disabled — suppressed
+    SOFT = "soft"  # temporary — not suppressed
+    BLOCK = "block"  # refused for policy/reputation — not the address's fault
+
+
 class MeetingStatusEnum(str, enum.Enum):
     PROPOSED = "proposed"
     CONFIRMED = "confirmed"
@@ -434,6 +457,13 @@ class NotificationTypeEnum(str, enum.Enum):
     BILLING_PAYMENT_FAILED = "billing_payment_failed"
     BILLING_SUBSCRIPTION_CANCELLED = "billing_subscription_cancelled"
     BILLING_DUNNING_REMINDER = "billing_dunning_reminder"
+    # Sending health (M5 monitoring). Plain String(50) column: migration-free.
+    MAILBOX_PAUSED = "mailbox_paused"
+    MAILBOX_HEALTH_WARNING = "mailbox_health_warning"
+    DOMAIN_DNS_FAILED = "domain_dns_failed"
+    BOUNCE_SPIKE = "bounce_spike"
+    INBOUND_POLLING_FAILING = "inbound_polling_failing"
+    INTERESTED_REPLY = "interested_reply"
 
 
 class AuditActionEnum(str, enum.Enum):

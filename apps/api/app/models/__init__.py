@@ -36,7 +36,7 @@ from app.models.crm.audiences import (  # noqa: F401
     ContactList, ContactListMembership, Segment,
 )
 from app.models.campaigns.models import (  # noqa: F401
-    Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun,
+    Campaign, Sequence, SequenceStep, EmailTemplate, CampaignLead, CampaignStepRun, CampaignMailbox,
 )
 from app.models.communication.models import (  # noqa: F401
     Email, EmailEvent, Conversation, Message, Meeting, CalendarEvent,
@@ -48,7 +48,7 @@ from app.models.ai.models import (  # noqa: F401
 from app.models.remaining_domains import (  # noqa: F401
     Workflow, WorkflowExecution, ScheduledJob,
     Event, Metric, Report, DashboardWidget,
-    Notification, APIKey, Integration, AuditLog,
+    Notification, APIKey, Integration, SendingDomain, AuditLog,
     Plan, Subscription, Invoice, Payment, UsageRecord,
     PaymentMethod, BillingEvent, PlanFeature,
 )

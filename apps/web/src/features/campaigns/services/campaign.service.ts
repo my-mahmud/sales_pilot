@@ -1,21 +1,29 @@
 import { apiClient } from "@/lib/api/client";
 import type { ApiResponse } from "@/types/api";
 import type {
+  AudienceSourceRequest,
   BulkEnrollRequest,
   BulkEnrollResponse,
   CampaignActivityQuery,
   CampaignDashboardResponse,
   CampaignLeadResponse,
   CampaignLeadsQuery,
+  CampaignMailboxPoolRequest,
+  CampaignMailboxPoolResponse,
   CampaignResponse,
   CampaignStepRunResponse,
   CampaignsQuery,
   CreateCampaignRequest,
   CreateSequenceRequest,
   CreateSequenceStepRequest,
+  EnrollAudienceRequest,
+  EnrollAudienceResponse,
   EnrollByFilterRequest,
   EnrollLeadRequest,
+  LaunchChecklistResponse,
   PaginationMeta,
+  PreflightResponse,
+  ResumeHeldResponse,
   SequenceResponse,
   SequenceStepResponse,
   UpdateCampaignRequest,
@@ -60,6 +68,37 @@ export async function activateCampaign(campaignId: string): Promise<CampaignResp
   const { data } = await apiClient.post<ApiResponse<CampaignResponse>>(`/campaigns/${campaignId}/activate`);
   if (!data.data) throw new Error("Campaign activation failed.");
   return data.data;
+}
+
+export async function getCampaignMailboxPool(
+  campaignId: string,
+  signal?: AbortSignal,
+): Promise<CampaignMailboxPoolResponse> {
+  const { data } = await apiClient.get<ApiResponse<CampaignMailboxPoolResponse>>(
+    `/campaigns/${campaignId}/mailboxes`,
+    { signal },
+  );
+  return data.data ?? { source: "default", mailboxes: [] };
+}
+
+export async function setCampaignMailboxPool(
+  campaignId: string,
+  payload: CampaignMailboxPoolRequest,
+): Promise<CampaignMailboxPoolResponse> {
+  const { data } = await apiClient.put<ApiResponse<CampaignMailboxPoolResponse>>(
+    `/campaigns/${campaignId}/mailboxes`,
+    payload,
+  );
+  if (!data.data) throw new Error("Saving the mailbox pool failed.");
+  return data.data;
+}
+
+export async function getLaunchChecklist(campaignId: string, signal?: AbortSignal): Promise<LaunchChecklistResponse> {
+  const { data } = await apiClient.get<ApiResponse<LaunchChecklistResponse>>(
+    `/campaigns/${campaignId}/launch-checklist`,
+    { signal },
+  );
+  return data.data ?? { ready: false, items: [] };
 }
 
 export async function pauseCampaign(campaignId: string): Promise<CampaignResponse> {
@@ -179,6 +218,42 @@ export async function enrollByFilter(
   return data.data;
 }
 
+export async function enrollPreflight(
+  campaignId: string,
+  payload: AudienceSourceRequest,
+): Promise<PreflightResponse> {
+  const { data } = await apiClient.post<ApiResponse<PreflightResponse>>(
+    `/campaigns/${campaignId}/enroll/preflight`,
+    payload,
+  );
+  if (!data.data) throw new Error("Pre-flight check failed.");
+  return data.data;
+}
+
+export async function enrollAudience(
+  campaignId: string,
+  payload: EnrollAudienceRequest,
+): Promise<EnrollAudienceResponse> {
+  const { data } = await apiClient.post<ApiResponse<EnrollAudienceResponse>>(
+    `/campaigns/${campaignId}/enroll/audience`,
+    payload,
+  );
+  if (!data.data) throw new Error("Enrollment failed.");
+  return data.data;
+}
+
+export async function resumeCampaignLead(campaignLeadId: string): Promise<CampaignLeadResponse> {
+  const { data } = await apiClient.post<ApiResponse<CampaignLeadResponse>>(`/campaign-leads/${campaignLeadId}/resume`);
+  if (!data.data) throw new Error("Resume failed.");
+  return data.data;
+}
+
+export async function resumeHeldLeads(campaignId: string): Promise<ResumeHeldResponse> {
+  const { data } = await apiClient.post<ApiResponse<ResumeHeldResponse>>(`/campaigns/${campaignId}/leads/resume-held`);
+  if (!data.data) throw new Error("Resume failed.");
+  return data.data;
+}
+
 export async function unenrollCampaignLead(campaignLeadId: string, reason?: string): Promise<CampaignLeadResponse> {
   const { data } = await apiClient.delete<ApiResponse<CampaignLeadResponse>>(
     `/campaign-leads/${campaignLeadId}`,
@@ -254,6 +329,9 @@ export const campaignService = {
   updateCampaign,
   deleteCampaign,
   activateCampaign,
+  getCampaignMailboxPool,
+  setCampaignMailboxPool,
+  getLaunchChecklist,
   pauseCampaign,
   resumeCampaign,
   cancelCampaign,
@@ -270,6 +348,10 @@ export const campaignService = {
   enrollLead,
   enrollBulk,
   enrollByFilter,
+  enrollPreflight,
+  enrollAudience,
+  resumeCampaignLead,
+  resumeHeldLeads,
   unenrollCampaignLead,
   getCampaignLeads,
   getLeadCampaigns,

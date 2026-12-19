@@ -30,6 +30,7 @@ any of that.
 """
 
 import asyncio
+import random
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,7 @@ from app.models.ai.models import AIOutput
 from app.models.campaigns.models import Campaign, CampaignLead, CampaignStepRun, SequenceStep
 from app.models.communication.models import Email
 from app.models.crm.models import Lead
+from app.models.remaining_domains import Integration
 from app.models.enums import (
     ActivityTypeEnum,
     AIJobStatusEnum,
@@ -69,6 +71,10 @@ from app.repositories.notification_repository import NotificationRepository
 from app.repositories.sequence_repository import SequenceRepository
 from app.services.ai.email_generation_service import EmailGenerationService
 from app.services.campaigns.campaign_settings import get_requires_approval
+from app.services.campaigns.audience_rules import (
+    HELD_PREFIX, describe_block, rules_for_campaign, verification_block_reason,
+)
+from app.services.campaigns.mailbox_pool import MailboxPoolService
 from app.services.campaigns.send_window import next_run_at
 from app.services.campaigns.sequence_service import split_condition
 from app.services.email import email_status_resolver
@@ -112,6 +118,7 @@ class CampaignSchedulerService:
         self.email_generation = EmailGenerationService(db)
         self.email_sending = EmailSendingService(db)
         self.sender_settings = EmailSenderSettingsService(db)
+        self.mailbox_pool = MailboxPoolService(db)
 
     # ─── Entry point (worker task) ─────────────────────────────────────────────
 
@@ -387,6 +394,17 @@ class CampaignSchedulerService:
             await self._advance_to_next_step(campaign_lead, step, campaign)
             return
 
+        # Verification gate — the same rule the enrollment pre-flight applies
+        # (`audience_rules`), re-checked here because an address can go bad
+        # or stale while the lead waits in the queue. Checked before any AI
+        # generation, so a held lead costs nothing.
+        rules = rules_for_campaign(campaign)
+        if rules is not None:
+            block = verification_block_reason(lead, rules, check_staleness=not campaign_lead.current_step_order)
+            if block is not None:
+                await self._hold(campaign_lead, step, run, f"{HELD_PREFIX}{describe_block(block).lower()}.")
+                return
+
         sent_today = await self.emails.count_sent_today_for_campaign(campaign.id)
         if sent_today >= campaign.daily_send_limit:
             # Not a failure — defer without consuming a retry. The step run
@@ -410,8 +428,49 @@ class CampaignSchedulerService:
             await self.db.commit()
             return
 
+        # Mailbox pool (M4): the lead's own mailbox if it has one, else the
+        # least-loaded pool mailbox with room today. A full mailbox is a
+        # wait, never a failure; a paused one holds the lead.
+        choice = await self.mailbox_pool.choose(campaign, campaign_lead)
+        if choice.outcome == "full":
+            await self._defer(
+                campaign_lead, step, run, self._tomorrow(campaign),
+                "Sending mailbox reached today's cap (daily limit or ramp-up); continues tomorrow.",
+            )
+            return
+        if choice.outcome == "paused":
+            await self._hold(campaign_lead, step, run, f"{HELD_PREFIX}its sending mailbox is paused.")
+            return
+        if choice.outcome == "health_paused":
+            # Not a hold: nothing is wrong with the lead. It checks back
+            # hourly and goes out as soon as someone resumes the mailbox.
+            await self._defer(
+                campaign_lead, step, run, self._schedule(campaign, datetime.now(timezone.utc) + timedelta(hours=1)),
+                "Waiting: the sending mailbox was paused by its health check.",
+            )
+            return
+        mailbox = choice.mailbox
+        if mailbox is not None and campaign_lead.assigned_mailbox_id is None:
+            # Pinned on the lead's first email and never changed afterwards,
+            # so every follow-up threads under it and the reply comes back to
+            # the same inbox.
+            await self.campaign_leads.update(campaign_lead, {"assigned_mailbox_id": mailbox.id})
+            await self.db.commit()
+
+        if mailbox is not None and not get_requires_approval(campaign):
+            # Pacing: a random 2-8 minute gap between this mailbox's sends.
+            # Reserved before any AI work so a deferred step costs nothing.
+            free_at = await self.mailbox_pool.reserve_send_slot(mailbox.id)
+            await self.db.commit()
+            if free_at is not None:
+                await self._defer(
+                    campaign_lead, step, run, self._schedule(campaign, free_at),
+                    "Pacing: waiting for the sending mailbox's next free slot.",
+                )
+                return
+
         actor = await resolve_org_owner(self.db, campaign.organization_id)
-        from_email, from_name, mailbox_id = await self._resolve_sender_identity(campaign, actor)
+        from_email, from_name, mailbox_id = await self._resolve_sender_identity(campaign, actor, mailbox)
         await self.step_runs.update(run, {"sender_mailbox_id": mailbox_id})
 
         if content_source == "ai_personalized":
@@ -477,23 +536,77 @@ class CampaignSchedulerService:
         # On success, `_attempt_send`'s hook already called `advance_after_send`
         # (which also marks this run SENT) — nothing more to do here.
 
+    async def _defer(
+        self, campaign_lead: CampaignLead, step: SequenceStep, run: CampaignStepRun, until: datetime, reason: str
+    ) -> None:
+        """Put this step back in the queue for `until` without consuming a
+        retry: a cap or a pacing gap is a wait, not a failure."""
+        await self.step_runs.update(
+            run,
+            {
+                "status": CampaignStepRunStatusEnum.SCHEDULED.value, "scheduled_at": until,
+                "started_at": None, "error_message": reason,
+            },
+        )
+        await self.campaign_leads.update(
+            campaign_lead,
+            {
+                "status": CampaignLeadStatusEnum.IN_PROGRESS.value
+                if campaign_lead.current_step_order
+                else campaign_lead.status,
+                "next_step_id": step.id, "next_action_at": until,
+            },
+        )
+        await self.db.commit()
+
+    def _tomorrow(self, campaign: Campaign) -> datetime:
+        """The first slot after the daily counters reset (they count from UTC
+        midnight), spread over a few minutes so a whole pool of deferred
+        leads does not fire in the same second."""
+        now = datetime.now(timezone.utc)
+        midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return self._schedule(campaign, midnight + timedelta(seconds=random.randint(0, 900)))
+
+    async def _hold(
+        self, campaign_lead: CampaignLead, step: SequenceStep, run: CampaignStepRun, reason: str
+    ) -> None:
+        """Park the enrollment on this step without sending or failing it. It
+        stays PAUSED until someone resumes it (one lead, or "resume held" for
+        the campaign after verifying), which re-arms this same step."""
+        await self.step_runs.update(
+            run, {"status": CampaignStepRunStatusEnum.SCHEDULED.value, "started_at": None, "error_message": reason}
+        )
+        await self.campaign_leads.update(
+            campaign_lead,
+            {
+                "status": CampaignLeadStatusEnum.PAUSED.value, "next_step_id": step.id,
+                "next_action_at": None, "last_error": reason,
+            },
+        )
+        await self.audit_log.record(
+            organization_id=campaign_lead.organization_id, actor_id=None, actor_email=None,
+            action=AuditActionEnum.UPDATE, resource_type="campaign_lead", resource_id=campaign_lead.id,
+            changes={"event": "campaign_lead_held", "reason": reason, "step_order": step.step_order},
+        )
+        await self.db.commit()
+
     async def _resolve_sender_identity(
-        self, campaign: Campaign, actor
+        self, campaign: Campaign, actor, mailbox: Integration | None
     ) -> tuple[str, str | None, uuid.UUID | None]:
-        """The campaign's configured mailbox wins; otherwise fall back to the
+        """The mailbox the pool chose wins; otherwise fall back to the
         campaign owner / org owner identity that was used before per-campaign
         mailboxes existed."""
-        if campaign.sender_mailbox_id is not None:
+        if mailbox is not None:
             try:
                 mailbox_email, mailbox_from_name, _reply_to = await self.sender_settings.get_mailbox_identity(
-                    campaign.organization_id, campaign.sender_mailbox_id
+                    campaign.organization_id, mailbox.id
                 )
             except Exception:  # noqa: BLE001 — mailbox deleted/disconnected mid-campaign; fall through to the owner identity
                 mailbox_email = ""
                 mailbox_from_name = None
             if mailbox_email:
                 owner_name = campaign.owner.full_name if campaign.owner else actor.full_name
-                return mailbox_email, (mailbox_from_name or owner_name), campaign.sender_mailbox_id
+                return mailbox_email, (mailbox_from_name or owner_name), mailbox.id
 
         from_email = campaign.owner.email if campaign.owner else actor.email
         from_name = campaign.owner.full_name if campaign.owner else actor.full_name

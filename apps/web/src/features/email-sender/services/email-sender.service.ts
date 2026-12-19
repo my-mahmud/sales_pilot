@@ -6,8 +6,10 @@ import type {
   EmailSenderStatusResponse,
   MailboxDailyActivityResponse,
   SenderMailboxResponse,
+  SendingDomainResponse,
   TestSmtpConnectionRequest,
   UpdateSenderMailboxRequest,
+  UpdateSendingDomainRequest,
 } from "../types";
 
 export async function getEmailSenderSettings(signal?: AbortSignal): Promise<EmailSenderStatusResponse> {
@@ -75,7 +77,61 @@ export async function getMailboxDailyActivity(signal?: AbortSignal): Promise<Mai
   return data.data ?? [];
 }
 
+// ─── Mailbox health + sending domains (M5) ────────────────────────────────────────
+
+export async function resumeMailboxHealth(mailboxId: string): Promise<SenderMailboxResponse> {
+  const { data } = await apiClient.post<ApiResponse<SenderMailboxResponse>>(
+    `/settings/email-sender/mailboxes/${mailboxId}/health/resume`,
+  );
+  if (!data.data) throw new Error("Failed to resume the mailbox.");
+  return data.data;
+}
+
+export async function checkMailboxHealth(mailboxId: string): Promise<SenderMailboxResponse> {
+  const { data } = await apiClient.post<ApiResponse<SenderMailboxResponse>>(
+    `/settings/email-sender/mailboxes/${mailboxId}/health/check`,
+  );
+  if (!data.data) throw new Error("Failed to check the mailbox.");
+  return data.data;
+}
+
+export async function getSendingDomains(signal?: AbortSignal): Promise<SendingDomainResponse[]> {
+  const { data } = await apiClient.get<ApiResponse<SendingDomainResponse[]>>("/settings/email-sender/domains", { signal });
+  return data.data ?? [];
+}
+
+export async function checkSendingDomains(): Promise<SendingDomainResponse[]> {
+  const { data } = await apiClient.post<ApiResponse<SendingDomainResponse[]>>("/settings/email-sender/domains/check");
+  return data.data ?? [];
+}
+
+export async function checkSendingDomain(domainId: string): Promise<SendingDomainResponse> {
+  const { data } = await apiClient.post<ApiResponse<SendingDomainResponse>>(
+    `/settings/email-sender/domains/${domainId}/check`,
+  );
+  if (!data.data) throw new Error("Failed to check the domain.");
+  return data.data;
+}
+
+export async function updateSendingDomain(
+  domainId: string,
+  payload: UpdateSendingDomainRequest,
+): Promise<SendingDomainResponse> {
+  const { data } = await apiClient.patch<ApiResponse<SendingDomainResponse>>(
+    `/settings/email-sender/domains/${domainId}`,
+    payload,
+  );
+  if (!data.data) throw new Error("Failed to update the domain.");
+  return data.data;
+}
+
 export const emailSenderService = {
+  resumeMailboxHealth,
+  checkMailboxHealth,
+  getSendingDomains,
+  checkSendingDomains,
+  checkSendingDomain,
+  updateSendingDomain,
   getEmailSenderSettings,
   connectEmailSender,
   disconnectEmailSender,

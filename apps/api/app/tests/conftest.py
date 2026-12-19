@@ -46,6 +46,14 @@ for _name in (
 ):
     os.environ[_name] = ""
 
+# M4 safe-sending gates. Most suites build campaigns step by step (activate,
+# then enroll; templates without an opt-out line) and send several emails a
+# second, so the launch checklist and the 2-8 minute per-mailbox pacing are
+# off by default here. `test_mailbox_pool.py` switches both back on.
+os.environ["CAMPAIGN_LAUNCH_CHECKLIST_ENABLED"] = "false"
+os.environ["CAMPAIGN_PACING_MIN_SECONDS"] = "0"
+os.environ["CAMPAIGN_PACING_MAX_SECONDS"] = "0"
+
 # Parallel runs (`pytest -n 4`, pytest-xdist): every test truncates all tables
 # and flushes Redis, so each worker process gets its own database
 # (`<name>_gw0`, `<name>_gw1`, ...) and its own Redis logical DB (15, 14, ...

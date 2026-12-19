@@ -37,6 +37,10 @@ export function useUpdateCampaign(): UseUpdateCampaignReturn {
     onSuccess: (campaign) => {
       queryClient.setQueryData(CAMPAIGN_QUERY_KEY(campaign.id), campaign);
       void queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] });
+      // The sending mailbox may have changed: the pool view and the launch
+      // checklist both depend on it.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(campaign.id), "mailboxes"] });
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(campaign.id), "launch-checklist"] });
       toast.success("Campaign updated.");
     },
   });

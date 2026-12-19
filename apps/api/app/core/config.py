@@ -125,6 +125,38 @@ class Settings(BaseSettings):
     outreach_default_send_start_hour: int = 9
     outreach_default_send_end_hour: int = 17
 
+    # ─── Safe sending (M4: mailbox pool, ramp-up, pacing, launch checklist) ────
+    # Gap between two campaign sends from the same mailbox: a random number of
+    # seconds in [min, max], so a mailbox never sends in a machine-like burst.
+    campaign_pacing_min_seconds: int = 120
+    campaign_pacing_max_seconds: int = 480
+    # New mailboxes ramp up: a week-by-week daily cap until the mailbox's own
+    # `daily_send_limit` takes over. Index = full weeks since the ramp started.
+    mailbox_ramp_up_schedule: list[int] = [10, 20, 35, 50]
+    # Activate/resume is refused until the launch checklist passes.
+    campaign_launch_checklist_enabled: bool = True
+
+    # ─── Sending health (M5 monitoring) ───────────────────────────────────────
+    # A mailbox is paused (no cold sends until a person resumes it) after this
+    # many hard bounces in 24 h, or this share of the day's sends if higher.
+    mailbox_pause_bounces_24h: int = 3
+    mailbox_pause_bounce_rate_24h: float = 0.03
+    # A campaign is paused once its hard-bounce rate passes this share
+    # (and at least `mailbox_pause_bounces_24h` bounces have happened).
+    campaign_pause_bounce_rate: float = 0.03
+    # Alert when IMAP polling has been failing for longer than this.
+    inbound_failing_alert_minutes: int = 15
+    # Selectors tried when looking for a domain's DKIM key, unless the
+    # domain has its own. Google Workspace uses "google"; Hostinger,
+    # Microsoft 365 and most others use one of the rest.
+    dkim_selectors_default: list[str] = [
+        "google", "default", "selector1", "selector2", "hostingermail1", "hostingermail2", "k1", "s1", "mail",
+    ]
+    dns_check_timeout_seconds: float = 5.0
+    # A pool mailbox must have been warming for this long before launch,
+    # unless the user confirms it was warmed elsewhere.
+    mailbox_min_warmup_days: int = 14
+
     # ─── Company Research (AI -> Research & Prospect Analysis) ─────────────────
     # How long a CompanyResearch row is considered fresh before a trigger without
     # force=True is a no-op that just returns the existing AIJob.

@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.utils import json_safe as _json_safe
 from app.exceptions.errors import NotFoundError, ValidationError
 from app.models.campaigns.models import Campaign
@@ -38,7 +39,10 @@ from app.repositories.campaign_step_run_repository import CampaignStepRunReposit
 from app.repositories.sequence_repository import SequenceRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.campaigns import CampaignCreateRequest, CampaignUpdateRequest
-from app.services.campaigns.campaign_settings import pack_requires_approval
+from app.services.campaigns.audience_rules import AudienceRules, rules_for_campaign
+from app.services.campaigns.campaign_settings import pack_audience_rules, pack_requires_approval
+from app.services.campaigns.launch_checklist import LaunchChecklistService
+from app.services.campaigns.mailbox_pool import MailboxPoolService
 from app.services.campaigns.send_window import next_run_at
 from app.services.email.email_sender_settings_service import EmailSenderSettingsService
 
@@ -55,6 +59,7 @@ class CampaignService:
         self.sequences = SequenceRepository(db)
         self.users = UserRepository(db)
         self.audit_log = AuditLogRepository(db)
+        self.mailbox_pool = MailboxPoolService(db)
 
     async def require_campaign(self, campaign_id: uuid.UUID, organization_id: uuid.UUID) -> Campaign:
         campaign = await self.campaigns.get_by_id(campaign_id, organization_id)
@@ -96,9 +101,13 @@ class CampaignService:
     async def create(self, *, organization_id: uuid.UUID, payload: CampaignCreateRequest, actor: User) -> Campaign:
         await self._validate_owner(organization_id, payload.owner_id)
         await self._validate_mailbox(organization_id, payload.sender_mailbox_id)
-        fields: dict[str, Any] = payload.model_dump(exclude={"requires_approval"})
+        fields: dict[str, Any] = payload.model_dump(exclude={"requires_approval", "audience_rules"})
         fields["scheduled_start_at"] = self._normalize_start(payload.scheduled_start_at, payload.timezone)
         fields["settings"] = pack_requires_approval(None, payload.requires_approval)
+        # Every new campaign starts with the safe audience rules, so its
+        # send-time verification gate is on from the first email.
+        rules = AudienceRules().merged(payload.audience_rules.model_dump(exclude_none=True) if payload.audience_rules else None)
+        fields["settings"] = pack_audience_rules(fields["settings"], rules.to_dict())
         campaign = await self.campaigns.create(
             organization_id=organization_id, created_by=actor.id,
             status=CampaignStatusEnum.DRAFT.value, **fields,
@@ -112,7 +121,7 @@ class CampaignService:
         return await self.require_campaign(campaign.id, organization_id)
 
     async def update(self, campaign: Campaign, *, payload: CampaignUpdateRequest, actor: User) -> Campaign:
-        changes = payload.model_dump(exclude_unset=True, exclude={"requires_approval"})
+        changes = payload.model_dump(exclude_unset=True, exclude={"requires_approval", "audience_rules"})
         if "owner_id" in changes:
             await self._validate_owner(campaign.organization_id, changes["owner_id"])
         if "sender_mailbox_id" in changes:
@@ -123,6 +132,10 @@ class CampaignService:
             )
         if payload.requires_approval is not None:
             changes["settings"] = pack_requires_approval(campaign.settings, payload.requires_approval)
+        if payload.audience_rules is not None:
+            current = rules_for_campaign(campaign) or AudienceRules()
+            merged = current.merged(payload.audience_rules.model_dump(exclude_none=True))
+            changes["settings"] = pack_audience_rules(changes.get("settings", campaign.settings), merged.to_dict())
 
         before = {field: getattr(campaign, field) for field in changes}
         campaign = await self.campaigns.update(campaign, changes, updated_by=actor.id)
@@ -150,8 +163,19 @@ class CampaignService:
     async def activate(self, campaign: Campaign, *, actor: User) -> Campaign:
         if campaign.status not in _ACTIVATE_FROM:
             raise ValidationError(f"Cannot activate a campaign in '{campaign.status}' status.")
+        if get_settings().campaign_launch_checklist_enabled:
+            checklist = await LaunchChecklistService(self.db).build(campaign)
+            if not checklist.ready:
+                raise ValidationError(
+                    "The launch checklist is not complete: "
+                    + " ".join(item.detail for item in checklist.failures),
+                    errors={item.key: [item.detail] for item in checklist.failures},
+                )
 
         changes: dict[str, Any] = {"status": CampaignStatusEnum.ACTIVE.value}
+        from app.services.monitoring.campaign_health import reset_bounce_guard
+
+        changes["settings"] = await reset_bounce_guard(self.db, campaign)
         if campaign.started_at is None:
             changes["started_at"] = datetime.now(timezone.utc)
         campaign = await self.campaigns.update(campaign, changes, updated_by=actor.id)
@@ -217,6 +241,26 @@ class CampaignService:
             if run.scheduled_at != run_at:
                 await self.step_runs.update(run, {"scheduled_at": run_at})
         return len(pending)
+
+    # ─── Mailbox pool (M4) ──────────────────────────────────────────────────────
+
+    async def set_mailbox_pool(
+        self, campaign: Campaign, entries: list[tuple[uuid.UUID, int]], *, actor: User
+    ) -> None:
+        before = [
+            {"mailbox_id": str(row.mailbox_id), "weight": row.weight}
+            for row, _mailbox in await self.mailbox_pool.pool_rows(campaign.id)
+        ]
+        await self.mailbox_pool.replace_pool(campaign, entries, actor_id=actor.id)
+        await self.audit_log.record(
+            organization_id=campaign.organization_id, actor_id=actor.id, actor_email=actor.email,
+            action=AuditActionEnum.UPDATE, resource_type="campaign", resource_id=campaign.id,
+            changes={
+                "event": "campaign_mailbox_pool_updated", "before": before,
+                "after": [{"mailbox_id": str(mailbox_id), "weight": weight} for mailbox_id, weight in entries],
+            },
+        )
+        await self.db.commit()
 
     async def pause(self, campaign: Campaign, *, actor: User) -> Campaign:
         if campaign.status != CampaignStatusEnum.ACTIVE.value:

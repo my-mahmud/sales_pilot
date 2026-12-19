@@ -47,12 +47,13 @@ class EmailSenderClient(ABC):
         body_text: str | None,
         in_reply_to: str | None = None,
         references: list[str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> SendResult: ...
 
 
 def _build_message(
     *, from_email, from_name, to_email, to_name, reply_to, subject, body_html, body_text, message_id,
-    in_reply_to=None, references=None,
+    in_reply_to=None, references=None, headers=None,
 ) -> EmailMessage:
     message = EmailMessage()
     message["Message-ID"] = message_id
@@ -71,6 +72,11 @@ def _build_message(
     if references:
         # Space-separated, oldest ancestor first, per RFC 5322 §3.6.4.
         message["References"] = " ".join(references)
+    # Extra headers, e.g. List-Unsubscribe / List-Unsubscribe-Post. The
+    # structural ones above can't be overridden from here.
+    for name, value in (headers or {}).items():
+        if value and name.lower() not in {"message-id", "subject", "from", "to", "reply-to", "in-reply-to", "references"}:
+            message[name] = value
     message.set_content(body_text or "")
     message.add_alternative(body_html, subtype="html")
     return message
@@ -121,12 +127,13 @@ class SMTPSenderClient(EmailSenderClient):
         body_text: str | None,
         in_reply_to: str | None = None,
         references: list[str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> SendResult:
         message_id = f"<{uuid.uuid4().hex}@{self.host}>"
         message = _build_message(
             from_email=from_email, from_name=from_name, to_email=to_email, to_name=to_name,
             reply_to=reply_to, subject=subject, body_html=body_html, body_text=body_text,
-            message_id=message_id, in_reply_to=in_reply_to, references=references,
+            message_id=message_id, in_reply_to=in_reply_to, references=references, headers=headers,
         )
         try:
             await to_thread(self._send_sync, message)

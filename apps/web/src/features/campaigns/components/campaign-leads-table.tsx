@@ -9,8 +9,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { UserMinus, UserPlus, Users } from "@/icons";
-import { useUnenrollCampaignLead } from "../hooks/use-campaign-enrollment";
+import { useSenderMailboxes } from "@/features/email-sender/hooks/use-sender-mailboxes";
+import { Play, RotateCcw, UserMinus, UserPlus, Users } from "@/icons";
+import {
+  useResumeCampaignLead,
+  useResumeHeldLeads,
+  useUnenrollCampaignLead,
+} from "../hooks/use-campaign-enrollment";
 import { useCampaignLeads } from "../hooks/use-campaign-leads";
 import { CAMPAIGN_LEAD_STATUS_CHOICES, CAMPAIGN_LEAD_STATUS_LABELS, type CampaignLeadResponse } from "../types";
 import { CampaignLeadStatusBadge } from "./campaign-lead-status-badge";
@@ -35,7 +40,14 @@ export function CampaignLeadsTable({ campaignId }: CampaignLeadsTableProps): Rea
     status: statusFilter.length ? statusFilter : undefined,
     page_size: 100,
   });
+  const { mailboxes } = useSenderMailboxes();
+  const mailboxLabels = new Map(mailboxes.map((mailbox) => [mailbox.id, mailbox.email_address || mailbox.name]));
   const { unenroll, isUnenrolling } = useUnenrollCampaignLead();
+  const { resume, isResuming } = useResumeCampaignLead();
+  const { resumeHeld, isResuming: isResumingHeld } = useResumeHeldLeads();
+  const heldCount = campaignLeads.filter(
+    (row) => row.status === "paused" && row.last_error?.startsWith("Held: "),
+  ).length;
 
   async function handleConfirmUnenroll(): Promise<void> {
     if (!pendingUnenroll) return;
@@ -54,6 +66,18 @@ export function CampaignLeadsTable({ campaignId }: CampaignLeadsTableProps): Rea
           placeholder="Status"
           className="w-48"
         />
+        {heldCount > 0 && (
+          <Button
+            size="sm"
+            variant="outline"
+            isLoading={isResumingHeld}
+            onClick={() => void resumeHeld(campaignId).catch(() => undefined)}
+            title="Re-check leads held for verification and resume those that pass now"
+          >
+            <RotateCcw className="size-4" />
+            Resume {heldCount} held
+          </Button>
+        )}
         <Button size="sm" onClick={() => setEnrollOpen(true)}>
           <UserPlus className="size-4" />
           Enroll leads
@@ -85,6 +109,7 @@ export function CampaignLeadsTable({ campaignId }: CampaignLeadsTableProps): Rea
                 <TableHead>Lead</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead>Current step</TableHead>
+                <TableHead>Mailbox</TableHead>
                 <TableHead>Next action</TableHead>
                 <TableHead>Enrolled</TableHead>
                 <TableHead />
@@ -108,12 +133,24 @@ export function CampaignLeadsTable({ campaignId }: CampaignLeadsTableProps): Rea
                     )}
                   </TableCell>
                   <TableCell>
-                    <CampaignLeadStatusBadge status={campaignLead.status} />
+                    <div className="flex flex-col gap-1">
+                      <CampaignLeadStatusBadge status={campaignLead.status} />
+                      {campaignLead.status === "paused" && campaignLead.last_error && (
+                        <span className="max-w-56 text-caption text-muted-foreground">{campaignLead.last_error}</span>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell>
                     <span className="text-body-sm text-foreground">
                       Step {campaignLead.current_step_order}
                       {campaignLead.next_step_type && ` -> ${campaignLead.next_step_type}`}
+                    </span>
+                  </TableCell>
+                  <TableCell>
+                    <span className="text-body-sm text-muted-foreground">
+                      {campaignLead.assigned_mailbox_id
+                        ? (mailboxLabels.get(campaignLead.assigned_mailbox_id) ?? "Removed mailbox")
+                        : "Not sent yet"}
                     </span>
                   </TableCell>
                   <TableCell>
@@ -129,6 +166,19 @@ export function CampaignLeadsTable({ campaignId }: CampaignLeadsTableProps): Rea
                     </span>
                   </TableCell>
                   <TableCell>
+                    {campaignLead.status === "paused" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={isResuming}
+                        onClick={() =>
+                          void resume({ campaignId, campaignLeadId: campaignLead.id }).catch(() => undefined)
+                        }
+                      >
+                        <Play className="size-4" />
+                        Resume
+                      </Button>
+                    )}
                     {!campaignLead.opted_out_at && campaignLead.status !== "completed" && (
                       <Button
                         variant="ghost"

@@ -138,9 +138,47 @@ class Campaign(BaseModel):
     campaign_leads: Mapped[List["CampaignLead"]] = relationship(
         "CampaignLead", back_populates="campaign", cascade="all, delete-orphan"
     )
+    mailbox_pool: Mapped[List["CampaignMailbox"]] = relationship(
+        "CampaignMailbox", back_populates="campaign", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         Index("ix_campaigns_org_status", "organization_id", "status"),
+    )
+
+
+class CampaignMailbox(BaseModel):
+    """One mailbox in a campaign's sending pool (M4).
+
+    A campaign with pool rows spreads its leads across these mailboxes,
+    weighted by `weight`; each lead is then pinned to the mailbox that sent
+    its first email (`CampaignLead.assigned_mailbox_id`), so its follow-ups
+    and replies stay in one thread and one inbox. A campaign with no pool
+    rows keeps using `Campaign.sender_mailbox_id`, then the org default."""
+    __tablename__ = "campaign_mailboxes"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    campaign_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("campaigns.id", ondelete="CASCADE"),
+        nullable=False, index=True
+    )
+    mailbox_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+        comment="Sender mailbox (Integration, integration_type='smtp')."
+    )
+    weight: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False,
+        comment="Relative share of new leads this mailbox takes (1-10)."
+    )
+
+    campaign: Mapped["Campaign"] = relationship("Campaign", back_populates="mailbox_pool")
+
+    __table_args__ = (
+        UniqueConstraint("campaign_id", "mailbox_id", name="uq_campaign_mailbox"),
     )
 
 
@@ -355,6 +393,12 @@ class CampaignLead(BaseModel):
     last_error: Mapped[Optional[str]] = mapped_column(
         Text, nullable=True,
         comment="Most recent failure reason for this enrollment (cleared on the next success)."
+    )
+    assigned_mailbox_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("integrations.id", ondelete="SET NULL"), nullable=True,
+        index=True,
+        comment="Mailbox this lead is pinned to. Set when its first email is prepared and never "
+        "changed, so every follow-up and reply stays in the same thread and inbox."
     )
 
     # Relationships

@@ -362,6 +362,35 @@ class EmailTrackingService:
         elif event_type == EmailEventTypeEnum.FAILED:
             await self._advance_status_only(email, event_type)
 
+    async def record_inbound_bounce(
+        self, email: Email, *, provider_event_id: str, occurred_at: datetime,
+        status_code: str | None, recipient: str | None, reason: str | None,
+    ) -> bool:
+        """A hard bounce found as a DSN in the sending mailbox (the IMAP
+        path — Gmail and other plain-SMTP senders have no webhook).
+
+        Writes the same append-only BOUNCED event and runs the same
+        `_handle_bounce` a provider webhook would, so a bounce has one
+        meaning whichever way it arrived. Idempotent on `provider_event_id`
+        (the DSN's own Message-ID). Returns False when it was already
+        recorded.
+
+        Only hard bounces come here: soft bounces and policy blocks say
+        nothing permanent about the address, so they are stored as inbox
+        messages only and never move the email's status to BOUNCED."""
+        _event, was_created = await self.events.create_idempotent_by_provider_event_id(
+            organization_id=email.organization_id, email_id=email.id,
+            event_type=EmailEventTypeEnum.BOUNCED.value,
+            provider_event_id=provider_event_id, provider="inbound_dsn", occurred_at=occurred_at,
+            bounce_reason=reason,
+            metadata_={"bounce_type": "hard", "status_code": status_code, "recipient": recipient},
+        )
+        if not was_created:
+            return False
+        await self.db.commit()
+        await self._handle_bounce(email, bounce_type="hard", reason=reason)
+        return True
+
     def _parse_timestamp(self, raw: str | None) -> datetime:
         if not raw:
             return datetime.now(timezone.utc)
@@ -404,6 +433,16 @@ class EmailTrackingService:
                     audit_event="lead_auto_suppressed", actor=actor, extra_changes={"reason": "hard_bounce"},
                 )
         await self.db.commit()
+
+        if is_hard:
+            # M5: re-score the sending mailbox now (three bounces pause it
+            # immediately, not at the next hourly sweep) and run the
+            # campaign's bounce guard.
+            from app.services.monitoring.campaign_health import CampaignHealthService
+
+            fresh = await self.emails.get_by_id(email.id, email.organization_id)
+            if fresh is not None:
+                await CampaignHealthService(self.db).on_hard_bounce(fresh)
 
     async def _handle_complaint(self, email: Email) -> None:
         await self._advance_status_only(email, EmailEventTypeEnum.COMPLAINED)

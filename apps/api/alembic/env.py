@@ -10,6 +10,10 @@ Key decisions:
   between models and the live schema during autogenerate.
 - Online mode only: this project always runs against a live database
   (no offline/air-gapped migration generation requirement).
+- `include_name` skips LangGraph's checkpoint tables. The checkpointer
+  (langgraph-checkpoint-postgres) creates and migrates them itself at
+  runtime; they are not models, so without this every autogenerate and
+  `alembic check` would propose dropping them.
 """
 
 import os
@@ -31,6 +35,17 @@ if database_url:
 
 target_metadata = Base.metadata
 
+# Owned by LangGraph's PostgresSaver, which runs its own setup/migrations.
+_EXTERNAL_TABLES = {"checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations"}
+
+
+def include_name(name, type_, parent_names) -> bool:
+    if type_ == "table":
+        return name not in _EXTERNAL_TABLES
+    if type_ == "index":
+        return parent_names.get("table_name") not in _EXTERNAL_TABLES
+    return True
+
 
 def run_migrations_offline() -> None:
     url = config.get_main_option("sqlalchemy.url")
@@ -41,6 +56,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         compare_server_default=True,
+        include_name=include_name,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -58,6 +74,7 @@ def run_migrations_online() -> None:
             target_metadata=target_metadata,
             compare_type=True,
             compare_server_default=True,
+            include_name=include_name,
         )
         with context.begin_transaction():
             context.run_migrations()

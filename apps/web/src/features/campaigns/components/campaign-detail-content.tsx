@@ -14,11 +14,14 @@ import { formatInTimeZone } from "@/lib/timezone";
 import { getInitials } from "@/lib/utils";
 import { Avatar } from "@/components/ui/avatar";
 import { useCampaign } from "../hooks/use-campaign";
+import { useLaunchChecklist } from "../hooks/use-campaign-launch";
 import { useCampaignStatusControl, useDeleteCampaign } from "../hooks/use-campaign-mutations";
 import { CampaignActivityMonitor } from "./campaign-activity-monitor";
 import { CampaignDashboardPanel } from "./campaign-dashboard-panel";
 import { CampaignFormDrawer } from "./campaign-form-drawer";
+import { CampaignLaunchChecklist } from "./campaign-launch-checklist";
 import { CampaignLeadsTable } from "./campaign-leads-table";
+import { CampaignMailboxPoolCard } from "./campaign-mailbox-pool-card";
 import { CampaignStatusBadge } from "./campaign-status-badge";
 import { SequenceBuilder } from "./sequence-builder";
 
@@ -42,6 +45,13 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
     isArchiving,
   } = useCampaignStatusControl();
   const { deleteCampaign, isDeleting } = useDeleteCampaign();
+  const canLaunch = campaign?.status === "draft" || campaign?.status === "paused";
+  const { checklist, isLoading: isLoadingChecklist } = useLaunchChecklist(campaignId, canLaunch);
+  const launchBlocked = canLaunch && (!checklist || !checklist.ready);
+  const launchBlockedReason = checklist?.items
+    .filter((item) => !item.passed)
+    .map((item) => item.detail)
+    .join(" ");
   const [isEditOpen, setIsEditOpen] = useState(false);
   const deleteConfirm = useConfirmDialog();
   const archiveConfirm = useConfirmDialog();
@@ -130,6 +140,8 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
                 size="sm"
                 onClick={() => void activateCampaign(campaignId)}
                 isLoading={isActivating}
+                disabled={launchBlocked}
+                title={launchBlocked ? launchBlockedReason || "Checking the launch checklist…" : undefined}
               >
                 <Play className="size-4" />
                 Activate
@@ -141,6 +153,8 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
                 size="sm"
                 onClick={() => void resumeCampaign(campaignId)}
                 isLoading={isResuming}
+                disabled={launchBlocked}
+                title={launchBlocked ? launchBlockedReason || "Checking the launch checklist…" : undefined}
               >
                 <Play className="size-4" />
                 Resume
@@ -183,6 +197,9 @@ export function CampaignDetailContent({ campaignId }: CampaignDetailContentProps
 
         <TabsContent value="overview">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {canLaunch && <CampaignLaunchChecklist checklist={checklist} isLoading={isLoadingChecklist} />}
+
+            <CampaignMailboxPoolCard campaignId={campaignId} senderMailboxId={campaign.sender_mailbox_id} />
             <Card>
               <CardHeader>
                 <CardTitle>Targeting</CardTitle>

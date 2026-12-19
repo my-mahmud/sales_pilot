@@ -90,6 +90,8 @@ export interface CampaignFunnelCounts {
 }
 
 export interface CampaignResponse {
+  /** Null for a campaign created before audience rules existed (no send-time gate). */
+  audience_rules?: AudienceRules | null;
   id: string;
   organization_id: string;
   owner: CampaignOwnerResponse | null;
@@ -276,6 +278,73 @@ export interface BulkEnrollResponse {
   errors: string[];
 }
 
+// ─── Audience enrollment (pre-flight) ────────────────────────────────────────────
+
+/** Who may receive a campaign's email. Mirrors app/services/campaigns/audience_rules.py. */
+export interface AudienceRules {
+  require_verified: boolean;
+  allow_catch_all: boolean;
+  max_verification_age_days: number;
+  skip_active_elsewhere: boolean;
+  recent_contact_days: number;
+  skip_role_addresses: boolean;
+}
+
+export const DEFAULT_AUDIENCE_RULES: AudienceRules = {
+  require_verified: true,
+  allow_catch_all: false,
+  max_verification_age_days: 30,
+  skip_active_elsewhere: true,
+  recent_contact_days: 30,
+  skip_role_addresses: true,
+};
+
+export type AudienceSource = "ids" | "filter" | "list" | "segment";
+
+export interface AudienceSourceRequest {
+  source: AudienceSource;
+  source_id?: string;
+  lead_ids?: string[];
+  filters?: EnrollByFilterRequest;
+  rules?: Partial<AudienceRules>;
+}
+
+export interface EnrollAudienceRequest extends AudienceSourceRequest {
+  sequence_id?: string;
+}
+
+export interface PreflightLeadSample {
+  lead_id: string;
+  full_name: string;
+  email: string | null;
+}
+
+export interface PreflightReasonCount {
+  reason: string;
+  label: string;
+  count: number;
+  samples: PreflightLeadSample[];
+}
+
+export interface PreflightResponse {
+  total_selected: number;
+  ready_count: number;
+  excluded_count: number;
+  excluded: PreflightReasonCount[];
+  needs_verification_lead_ids: string[];
+  contacts_without_lead: number;
+  rules: AudienceRules;
+}
+
+export interface EnrollAudienceResponse extends BulkEnrollResponse {
+  preflight: PreflightResponse;
+}
+
+export interface ResumeHeldResponse {
+  resumed_count: number;
+  still_held_count: number;
+}
+
 export interface CampaignLeadLeadSummary {
   id: string;
   full_name: string;
@@ -298,6 +367,57 @@ export interface CampaignLeadResponse {
   enrolled_at: string;
   completed_at: string | null;
   opted_out_at: string | null;
+  /** Why the scheduler last stopped on this lead; "Held: ..." = verification gate. */
+  last_error?: string | null;
+  /** Mailbox this lead is pinned to: set on its first email, never changed. */
+  assigned_mailbox_id?: string | null;
+}
+
+// ─── Mailbox pool + launch checklist (M4) ──────────────────────────────────────
+
+export interface CampaignMailboxEntry {
+  mailbox_id: string;
+  /** Relative share of new leads, 1-10. */
+  weight: number;
+}
+
+export interface CampaignMailboxPoolRequest {
+  mailboxes: CampaignMailboxEntry[];
+}
+
+export interface CampaignMailboxResponse {
+  mailbox_id: string;
+  name: string;
+  email_address: string | null;
+  weight: number;
+  is_active: boolean;
+  /** Today's allowance: the mailbox's limit, lowered by ramp-up. */
+  daily_limit: number;
+  ramp_up_daily_cap: number | null;
+  sent_today: number;
+  remaining_today: number;
+  assigned_leads: number;
+}
+
+/** `pool` = mailboxes chosen for this campaign; `campaign_mailbox` = the older
+ * single sending mailbox; `default` = nothing chosen, the org default sends. */
+export type CampaignMailboxPoolSource = "pool" | "campaign_mailbox" | "default";
+
+export interface CampaignMailboxPoolResponse {
+  source: CampaignMailboxPoolSource;
+  mailboxes: CampaignMailboxResponse[];
+}
+
+export interface LaunchChecklistItem {
+  key: "mailboxes" | "opt_out_line" | "enrolled_leads" | string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface LaunchChecklistResponse {
+  ready: boolean;
+  items: LaunchChecklistItem[];
 }
 
 export interface CampaignLeadsQuery {
@@ -325,6 +445,42 @@ export interface CampaignDashboardResponse {
   last_activity_at: string | null;
   /** True only while a step is mid-flight (processing / AI / sending). */
   is_running: boolean;
+  /** M5: the funnel split by the mailbox each lead is pinned to, and by step. */
+  by_mailbox?: CampaignMailboxFunnelRow[];
+  by_step?: CampaignStepFunnelRow[];
+  /** Set when the bounce guard paused the campaign; cleared on resume. */
+  auto_paused?: CampaignAutoPause | null;
+}
+
+export interface CampaignMailboxFunnelRow {
+  /** null = leads not emailed yet. */
+  mailbox_id: string | null;
+  mailbox_label: string;
+  enrolled: number;
+  sent: number;
+  opened: number;
+  replied: number;
+  interested: number;
+  meeting_booked: number;
+  bounced: number;
+  unsubscribed: number;
+}
+
+export interface CampaignStepFunnelRow {
+  step_id: string;
+  step_order: number;
+  sent: number;
+  opened: number;
+  replied: number;
+  bounced: number;
+  unsubscribed: number;
+}
+
+export interface CampaignAutoPause {
+  reason: string;
+  at: string;
+  /** Where the bounced leads came from, e.g. "csv_import (3), apollo (1)". */
+  lead_sources: string;
 }
 
 // ─── Monitoring ──────────────────────────────────────────────────────────────────

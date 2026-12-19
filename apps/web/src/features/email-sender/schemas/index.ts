@@ -15,6 +15,11 @@ export const senderMailboxFormSchema = z.object({
   reply_to: z.string().trim().email("Enter a valid email address.").max(255).optional().or(z.literal("")),
   is_default: z.boolean().default(false),
   daily_send_limit: z.coerce.number().int().min(1).max(10_000).optional().or(z.literal("")),
+  // Warm-up: new mailboxes climb a weekly cap (ramp-up), and the launch
+  // checklist wants 14+ days of warm-up unless someone confirms it was
+  // warmed elsewhere.
+  ramp_up_enabled: z.boolean().default(true),
+  warmup_confirmed: z.boolean().default(false),
 
   // ─── Inbound (IMAP) ────────────────────────────────────────────────────
   // Receiving replies is a separate protocol from sending them: SMTP puts

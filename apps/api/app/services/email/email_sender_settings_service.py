@@ -25,6 +25,7 @@ below (`list_mailboxes`/`create_mailbox`/... ) are additive and operate on
 """
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,11 +41,22 @@ from app.repositories.integration_repository import IntegrationRepository
 from app.schemas.email_sending import CreateSenderMailboxRequest, UpdateSenderMailboxRequest
 from app.security.crypto import decrypt_secret, encrypt_secret
 from app.services.communication.imap_client import test_imap_connection
+from app.services.email.mailbox_ramp_up import effective_daily_limit, ramp_up_cap
 from app.services.email.sender_client import test_smtp_connection
 
 _INTEGRATION_TYPE = "smtp"
 _DEFAULT_IMAP_PORTS = {"ssl": 993, "starttls": 143, "none": 143}
 
+
+
+def _clean_keywords(keywords: list[str]) -> list[str]:
+    """Trimmed, non-empty, de-duplicated, at most 100 characters each."""
+    cleaned: list[str] = []
+    for keyword in keywords:
+        value = (keyword or "").strip()[:100]
+        if value and value.lower() not in {k.lower() for k in cleaned}:
+            cleaned.append(value)
+    return cleaned
 
 class EmailSenderSettingsService:
     def __init__(self, db: AsyncSession) -> None:
@@ -122,11 +134,11 @@ class EmailSenderSettingsService:
         return get_settings().outreach_daily_send_limit_default
 
     async def mailbox_daily_send_limit(self, organization_id: uuid.UUID, mailbox_id: uuid.UUID) -> int:
-        """The limit for one specific mailbox, for orgs running several. Falls
-        back to the platform default when that mailbox sets none."""
+        """What one specific mailbox may send today: its own limit (or the
+        platform default), lowered by its ramp-up cap while it is new."""
         row = await self.integrations.get_by_id(mailbox_id, organization_id)
-        if row is not None and row.config and row.config.get("daily_send_limit"):
-            return int(row.config["daily_send_limit"])
+        if row is not None:
+            return effective_daily_limit(row)
         return get_settings().outreach_daily_send_limit_default
 
     # ─── Mailbox Daily Activity ────────────────────────────────────────────────
@@ -140,14 +152,13 @@ class EmailSenderSettingsService:
         off the `sender_mailbox_id` every send stamps onto the Email row — so
         the numbers describe what actually went through each mailbox rather
         than what was configured to."""
-        platform_default = get_settings().outreach_daily_send_limit_default
         mailboxes = await self.list_mailboxes(organization_id)
         default_mailbox = await self.resolve_default_mailbox(organization_id)
 
         activity: list[dict] = []
         for mailbox in mailboxes:
             config = mailbox.config or {}
-            limit = int(config.get("daily_send_limit") or platform_default)
+            limit = effective_daily_limit(mailbox)
             counts = await self.emails.mailbox_activity_today(organization_id, mailbox.id)
             activity.append(
                 {
@@ -159,9 +170,31 @@ class EmailSenderSettingsService:
                     "daily_limit": limit,
                     "remaining": max(limit - counts["sent_today"], 0),
                     **counts,
+                    "ramp_up_daily_cap": ramp_up_cap(mailbox),
+                    "health_status": config.get("health_status") or "healthy",
+                    "health_score": config.get("health_score"),
+                    "health_reason": config.get("health_reason"),
+                    "health_checked_at": config.get("health_checked_at"),
+                    "spam_replies_today": await self._spam_replies_today(mailbox.id),
+                    "inbound_enabled": bool(config.get("inbound_enabled")),
+                    "inbound_last_success_at": config.get("inbound_last_success_at"),
+                    "inbound_last_error": config.get("inbound_last_error"),
                 }
             )
         return activity
+
+    async def _spam_replies_today(self, mailbox_id: uuid.UUID) -> int:
+        from sqlalchemy import func, select
+
+        from app.models.communication.models import Message
+
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        return await self.db.scalar(
+            select(func.count(Message.id)).where(
+                Message.mailbox_id == mailbox_id, Message.folder == "spam",
+                Message.kind.in_(("reply", "unsubscribe")), Message.received_at >= today_start,
+            )
+        ) or 0
 
     # ─── Settings read ──────────────────────────────────────────────────────────
 
@@ -282,6 +315,14 @@ class EmailSenderSettingsService:
         }
         if payload.daily_send_limit:
             config["daily_send_limit"] = payload.daily_send_limit
+        if payload.ramp_up_enabled is not None:
+            config["ramp_up_enabled"] = payload.ramp_up_enabled
+        if payload.warmup_confirmed is not None:
+            config["warmup_confirmed"] = payload.warmup_confirmed
+        if payload.inbound_spam_enabled is not None:
+            config["inbound_spam_enabled"] = payload.inbound_spam_enabled
+        if payload.warmup_filter_keywords:
+            config["warmup_filter_keywords"] = _clean_keywords(payload.warmup_filter_keywords)
 
         if payload.inbound_enabled:
             # Verified before saving, exactly like SMTP above: a mailbox
@@ -360,8 +401,23 @@ class EmailSenderSettingsService:
                 config["daily_send_limit"] = payload.daily_send_limit
             else:
                 config.pop("daily_send_limit", None)
+        if "ramp_up_enabled" in set_fields and payload.ramp_up_enabled is not None:
+            if payload.ramp_up_enabled and config.get("ramp_up_enabled", True) is False:
+                # Switching ramp-up back on restarts the climb from today,
+                # not from the day the mailbox was first connected.
+                config["ramp_up_started_at"] = datetime.now(timezone.utc).isoformat()
+            config["ramp_up_enabled"] = payload.ramp_up_enabled
+        if "warmup_confirmed" in set_fields and payload.warmup_confirmed is not None:
+            config["warmup_confirmed"] = payload.warmup_confirmed
         if "is_active" in set_fields:
             changes["is_active"] = payload.is_active
+        if "inbound_spam_enabled" in set_fields:
+            if payload.inbound_spam_enabled is None:
+                config.pop("inbound_spam_enabled", None)
+            else:
+                config["inbound_spam_enabled"] = payload.inbound_spam_enabled
+        if "warmup_filter_keywords" in set_fields:
+            config["warmup_filter_keywords"] = _clean_keywords(payload.warmup_filter_keywords or [])
 
         inbound_fields = {
             "inbound_enabled", "imap_host", "imap_port", "imap_encryption",

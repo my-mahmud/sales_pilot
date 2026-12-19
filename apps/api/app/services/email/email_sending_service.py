@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.exceptions.errors import EmailSendError, NotFoundError, RecipientSuppressedError, ValidationError
 from app.models.campaigns.models import Campaign, CampaignLead
-from app.models.communication.models import Conversation, Email
+from app.models.communication.models import Conversation, Email, Message
 from app.models.crm.models import Lead
 from app.models.enums import ActivityTypeEnum, AuditActionEnum, LeadStatusEnum, NotificationTypeEnum
 from app.models.identity.models import User
@@ -45,6 +45,7 @@ from app.security.tokens import create_unsubscribe_token
 from app.services.email.email_sender_settings_service import EmailSenderSettingsService
 from app.services.email.email_tracking_service import EmailTrackingService
 from app.services.email.sender_client import get_sender_client
+from app.services.monitoring.mailbox_health import is_health_paused
 from app.services.lead_service import LeadService
 from app.services.lead_suppression import suppress_lead
 from app.services.system_actor import resolve_org_owner
@@ -289,6 +290,23 @@ class EmailSendingService:
         # busy mailbox exhaust the quota of every other, and would silently
         # ignore each mailbox's own provider limit.
         pinned_mailbox_id = (email.personalization_data or {}).get("sender_mailbox_id")
+        if pinned_mailbox_id and email.campaign_lead_id:
+            # Health pause (M5): no campaign email leaves a paused mailbox,
+            # even an approved draft. It waits, checking back hourly; manual
+            # inbox replies are not campaign email and still go out.
+            pinned = await self.sender_settings.integrations.get_by_id(uuid.UUID(pinned_mailbox_id), email.organization_id)
+            if pinned is not None and is_health_paused(pinned):
+                await self.emails.update(
+                    email,
+                    {
+                        "current_status": "scheduled",
+                        "scheduled_at": datetime.now(timezone.utc) + timedelta(hours=1),
+                        "send_error": "Waiting: the sending mailbox was paused by its health check.",
+                    },
+                    updated_by=actor.id,
+                )
+                await self.db.commit()
+                return email
         if pinned_mailbox_id:
             mailbox_uuid = uuid.UUID(pinned_mailbox_id)
             limit = await self.sender_settings.mailbox_daily_send_limit(email.organization_id, mailbox_uuid)
@@ -438,6 +456,7 @@ class EmailSendingService:
                 to_email=email.to_email, to_name=email.to_name, reply_to=email.reply_to,
                 subject=email.subject, body_html=wire_html, body_text=wire_text,
                 in_reply_to=thread_headers.in_reply_to, references=thread_headers.references,
+                headers=self._list_unsubscribe_headers(email, lead),
             )
         except EmailSendError as exc:
             if email.ai_generated:
@@ -640,6 +659,28 @@ class EmailSendingService:
         )
         return (email.body_html or "") + html_footer, (email.body_text or "") + text_footer, unsubscribe_url
 
+    @staticmethod
+    def _list_unsubscribe_headers(email: Email, lead: Lead) -> dict[str, str]:
+        """RFC 2369 `List-Unsubscribe` plus RFC 8058 one-click
+        `List-Unsubscribe-Post`. Gmail and Yahoo require both from bulk
+        senders and show their own "Unsubscribe" button, which beats a spam
+        report. The HTTPS target is the API's public `POST /unsubscribe/
+        {token}` (the provider POSTs `List-Unsubscribe=One-Click` to it with
+        no browser involved, so it must not point at the frontend page); the
+        mailto target is a reply the inbound pipeline already treats as an
+        unsubscribe."""
+        settings = get_settings()
+        token = create_unsubscribe_token(str(lead.id), str(email.organization_id))
+        https_url = f"{settings.api_base_url.rstrip('/')}{settings.api_v1_prefix}/unsubscribe/{token}"
+        targets = [f"<{https_url}>"]
+        mailbox = email.reply_to or email.from_email
+        if mailbox:
+            targets.append(f"<mailto:{mailbox}?subject=unsubscribe>")
+        return {
+            "List-Unsubscribe": ", ".join(targets),
+            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+
     # ─── Conversation threading ─────────────────────────────────────────────────
 
     async def _resolve_thread_headers(self, email: Email) -> ThreadHeaders:
@@ -659,11 +700,49 @@ class EmailSendingService:
         if not email.conversation_id:
             return ThreadHeaders(None, [])
         prior = await self.emails.list_thread_message_ids(email.conversation_id, exclude_email_id=email.id)
+        # The prospect's own messages are part of the thread too. Replying to
+        # their reply must name *it* as the parent (`In-Reply-To`), or their
+        # mail client files our answer under our older email instead of under
+        # what they just wrote. Machine messages (bounces, auto-replies) are
+        # not part of the conversation and are left out.
+        inbound = await self._thread_inbound_message_ids(email.conversation_id)
+        if inbound:
+            merged = sorted(
+                [(at, mid) for at, mid in await self._thread_outbound_message_times(email.conversation_id, email.id)]
+                + inbound,
+                key=lambda item: item[0],
+            )
+            prior = [mid for _at, mid in merged]
         if not prior:
             return ThreadHeaders(None, [])
         # `References` is the whole ancestry oldest-first; `In-Reply-To` is
-        # the single immediate parent (the newest one we sent).
+        # the single immediate parent (the newest message in the thread).
         return ThreadHeaders(in_reply_to=prior[-1], references=list(prior))
+
+    async def _thread_inbound_message_ids(self, conversation_id: uuid.UUID) -> list[tuple[datetime, str]]:
+        rows = await self.db.execute(
+            select(Message.received_at, Message.external_message_id)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.external_message_id.is_not(None),
+                Message.kind.in_(("reply", "unsubscribe", "unmatched")),
+            )
+            .order_by(Message.received_at.asc())
+        )
+        return [(at, mid) for at, mid in rows.all()]
+
+    async def _thread_outbound_message_times(
+        self, conversation_id: uuid.UUID, exclude_email_id: uuid.UUID
+    ) -> list[tuple[datetime, str]]:
+        rows = await self.db.execute(
+            select(Email.sent_at, Email.created_at, Email.external_message_id)
+            .where(
+                Email.conversation_id == conversation_id, Email.external_message_id.is_not(None),
+                Email.id != exclude_email_id,
+            )
+            .order_by(Email.created_at.asc())
+        )
+        return [(sent_at or created_at, mid) for sent_at, created_at, mid in rows.all()]
 
     async def _attach_conversation(self, email: Email, lead: Lead) -> None:
         """Thread membership only — deliberately does NOT touch the
@@ -704,6 +783,18 @@ class EmailSendingService:
             return
         conversation.last_message_at = datetime.now(timezone.utc)
         conversation.message_count += 1
+        # Unified Inbox: the thread remembers the mailbox and campaign it runs
+        # through (for filters, and so a reply goes out from the same inbox),
+        # and an answer from us means it no longer waits for one.
+        mailbox_id = (email.personalization_data or {}).get("sender_mailbox_id")
+        if conversation.mailbox_id is None and mailbox_id:
+            conversation.mailbox_id = uuid.UUID(mailbox_id)
+        if conversation.campaign_id is None and email.campaign_lead_id:
+            conversation.campaign_id = await self.db.scalar(
+                select(CampaignLead.campaign_id).where(CampaignLead.id == email.campaign_lead_id)
+            )
+        if email.source == "manual_reply":
+            conversation.needs_reply = False
         await self.db.flush()
 
     # ─── Unsubscribe ────────────────────────────────────────────────────────────

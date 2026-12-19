@@ -28,7 +28,10 @@ from app.models.enums import (
     AIAgentTypeEnum,
     AIJobStatusEnum,
     AuditActionEnum,
+    BounceTypeEnum,
     LeadStatusEnum,
+    MessageFolderEnum,
+    MessageKindEnum,
     NotificationTypeEnum,
     ReplyClassificationEnum,
 )
@@ -43,7 +46,11 @@ from app.repositories.notification_repository import NotificationRepository
 from app.repositories.organization_repository import OrganizationRepository
 from app.schemas.leads import LeadCreateRequest, LeadUpdateRequest
 from app.services.ai.ai_job_service import AIJobService
-from app.services.communication.inbound_parser import ParsedInboundEmail, parse_inbound_payload  # noqa: F401
+from app.services.communication.inbound_parser import (  # noqa: F401
+    ParsedInboundEmail,
+    looks_like_unsubscribe,
+    parse_inbound_payload,
+)
 from app.services.lead_service import LeadService
 from app.services.lead_status_resolver import next_lead_status
 from app.services.lead_suppression import suppress_lead
@@ -78,15 +85,30 @@ class InboundEmailService:
     async def ingest_reply(self, provider: str, payload: dict) -> Message | None:
         return await self.ingest_parsed_reply(parse_inbound_payload(provider, payload))
 
-    async def ingest_parsed_reply(self, parsed: ParsedInboundEmail) -> Message | None:
+    async def ingest_parsed_reply(
+        self, parsed: ParsedInboundEmail, *, mailbox_id: uuid.UUID | None = None,
+        folder: str = MessageFolderEnum.INBOX.value,
+    ) -> Message | None:
         """The single ingestion path, shared by every inbound transport — the
         IMAP poller and the provider webhook both land here with an already
         parsed message, so tenant resolution, threading, de-duplication and
-        classification behave identically no matter how the mail arrived."""
+        classification behave identically no matter how the mail arrived.
+
+        Every message is sorted into one `MessageKindEnum` first. Only a
+        `reply` or `unsubscribe` is the prospect speaking: a bounce goes to
+        the bounce path, and an out-of-office is stored but never counts as
+        a reply, so it can't stop a sequence or move the lead's status.
+
+        `folder="spam"` (a message found in the mailbox's Spam folder) is
+        stored only when it answers something we sent: Spam is full of mail
+        that has nothing to do with outreach."""
         if parsed.external_message_id:
             existing = await self.messages.get_by_external_message_id(parsed.external_message_id)
             if existing is not None:
                 return existing  # already ingested — idempotent no-op
+
+        if parsed.bounce is not None:
+            return await self._ingest_bounce(parsed, mailbox_id=mailbox_id, folder=folder)
 
         # Resolve the exact Email this is a reply to BEFORE anything else.
         # Everything downstream (which tenant, which lead, which conversation)
@@ -95,12 +117,39 @@ class InboundEmailService:
         # signal a mail client cannot get wrong.
         replied_to_email = await self._resolve_replied_to_email(parsed)
 
-        resolution = await self._resolve_organization_and_lead(parsed, replied_to_email)
+        # A stub lead is only ever created for a human writing in. A machine
+        # (out-of-office, newsletter, `noreply@`) or anything sitting in Spam
+        # that we can't link to a send is dropped instead of becoming a fake
+        # lead that could later be enrolled into a campaign.
+        allow_stub = not (
+            parsed.auto_response_type or parsed.is_automated or folder == MessageFolderEnum.SPAM.value
+        )
+        resolution = await self._resolve_organization_and_lead(
+            parsed, replied_to_email, allow_stub=allow_stub
+        )
         if resolution is None:
-            logger.warning("inbound_reply_unresolvable_tenant", to_email=parsed.to_email)
+            logger.info(
+                "inbound_message_not_attributed",
+                to_email=parsed.to_email, from_email=parsed.from_email, folder=folder,
+                automated=parsed.is_automated, auto_response=parsed.auto_response_type,
+            )
             return None  # cannot attribute this to any tenant — nothing valid to store it under
 
         organization_id, lead, is_matched = resolution
+        if folder == MessageFolderEnum.SPAM.value and not is_matched:
+            return None
+        if parsed.is_automated and not is_matched:
+            return None
+
+        if parsed.auto_response_type or parsed.is_automated:
+            kind = MessageKindEnum.AUTO_REPLY
+        elif not is_matched:
+            kind = MessageKindEnum.UNMATCHED
+        elif looks_like_unsubscribe(parsed.body_text):
+            kind = MessageKindEnum.UNSUBSCRIBE
+        else:
+            kind = MessageKindEnum.REPLY
+        is_prospect_reply = kind in (MessageKindEnum.REPLY, MessageKindEnum.UNSUBSCRIBE)
 
         # Prefer the thread the original email already belongs to. Falling
         # straight to "any open conversation for this lead" (as this did
@@ -131,16 +180,27 @@ class InboundEmailService:
             from_email=parsed.from_email, from_name=parsed.from_name, subject=parsed.subject,
             body_text=parsed.body_text, body_html=parsed.body_html,
             external_message_id=parsed.external_message_id,
+            kind=kind.value, folder=folder, mailbox_id=mailbox_id,
+            # Stamped here, not by the DB default: `now()` is the start of the
+            # transaction, which can predate the send this message answers and
+            # would sort it before our email in the thread.
+            received_at=datetime.now(timezone.utc),
+            # An auto-reply needs no action, so it doesn't count as unread.
+            is_read=kind == MessageKindEnum.AUTO_REPLY,
             reply_classification=None if is_matched else ReplyClassificationEnum.UNKNOWN.value,
             ai_suggested_action=None if is_matched else "Unmatched sender — review and link to the correct lead.",
         )
         await self.conversations.touch(conversation)
+        await self._update_thread_state(
+            conversation, kind=kind, mailbox_id=mailbox_id, replied_to_email=replied_to_email
+        )
 
         # The original email's own lifecycle advances to REPLIED here, and
         # only here — via the same append-only EmailEvent ledger every other
         # status transition goes through, so the timeline reads
         # sent → (delivered) → opened → replied off one source of truth.
-        if replied_to_email is not None:
+        # Only the prospect speaking counts: an out-of-office is not a reply.
+        if replied_to_email is not None and is_prospect_reply:
             await self._record_replied_event(replied_to_email, message)
 
         try:
@@ -148,37 +208,210 @@ class InboundEmailService:
         except NotFoundError:
             system_actor = None
 
-        if is_matched and system_actor is not None:
+        if is_matched and is_prospect_reply and system_actor is not None:
             new_status = next_lead_status(lead.status, LeadStatusEnum.REPLIED)
             if new_status != lead.status:
                 await self.lead_service.update(lead, payload=LeadUpdateRequest(status=new_status), actor=system_actor)
 
+        summaries = {
+            MessageKindEnum.REPLY: f"Reply received from {lead.full_name}",
+            MessageKindEnum.UNSUBSCRIBE: f"Unsubscribe request received from {lead.full_name}",
+            MessageKindEnum.AUTO_REPLY: f"Automatic reply (out of office) from {lead.full_name}",
+            MessageKindEnum.UNMATCHED: f"Reply received from unmatched sender {parsed.from_email}",
+        }
+        summary = summaries[kind]
+        if folder == MessageFolderEnum.SPAM.value:
+            summary += " — found in the Spam folder"
         await self.activities.record(
             organization_id=organization_id, lead_id=lead.id, actor_id=None,
             activity_type=ActivityTypeEnum.EMAIL_REPLIED,
-            summary=f"Reply received from {lead.full_name}" if is_matched
-            else f"Reply received from unmatched sender {parsed.from_email}",
+            summary=summary,
             entity_type="message", entity_id=message.id, idempotency_key=f"reply:{message.id}",
         )
         await self.audit_log.record(
             organization_id=organization_id, actor_id=None, actor_email=None,
             action=AuditActionEnum.CREATE, resource_type="message", resource_id=message.id,
-            changes={"event": "reply_ingested", "matched": is_matched},
+            changes={"event": "reply_ingested", "matched": is_matched, "kind": kind.value, "folder": folder},
         )
-        await self._notify_owner(organization_id, lead, message)
+        if kind in (MessageKindEnum.REPLY, MessageKindEnum.UNMATCHED):
+            await self._notify_owner(organization_id, lead, message)
         await self.db.commit()
 
-        if parsed.auto_response_type:
-            # An out-of-office autoresponder or a bounce notification is not
-            # the prospect speaking, so it must not consume an LLM call or
-            # drive automation. It is still stored and shown — the operator
-            # needs to see that the address is on vacation or dead — but it
-            # is labelled at ingest rather than guessed at by the classifier.
-            await self._apply_auto_response_classification(organization_id, message, parsed.auto_response_type)
+        if kind == MessageKindEnum.AUTO_REPLY:
+            # Not the prospect speaking, so it must not consume an LLM call
+            # or drive automation. It is still stored and shown — the
+            # operator needs to see the address is on vacation — but it is
+            # labelled at ingest rather than guessed at by the classifier.
+            await self._apply_auto_response_classification(
+                organization_id, message, parsed.auto_response_type or "automated"
+            )
+        elif kind == MessageKindEnum.UNSUBSCRIBE:
+            # "Remove me" is unambiguous enough to act on without the LLM,
+            # and acting at once matters: the next step could be minutes away.
+            await self._apply_rule_classification(
+                organization_id, lead, message, ReplyClassificationEnum.UNSUBSCRIBE_REQUEST,
+                suggested_action="Unsubscribe request — the lead was suppressed and removed from campaigns.",
+            )
         elif is_matched:
             await self._trigger_classification(organization_id, lead, message)
 
         return message
+
+    async def _ingest_bounce(
+        self, parsed: ParsedInboundEmail, *, mailbox_id: uuid.UUID | None, folder: str
+    ) -> Message | None:
+        """A delivery-failure notification, attached to the email it returned.
+
+        Attribution, strongest first: the returned original's own Message-ID
+        (inside the DSN), then the DSN's threading headers, then the most
+        recent email this mailbox sent to the failed address. A bounce that
+        can't be attributed is dropped: there's no lead to attach it to, and
+        creating a "mailer-daemon" lead would be wrong.
+
+        Hard bounces suppress the lead through `EmailTrackingService`, the
+        same path a provider webhook bounce takes. Soft bounces and policy
+        blocks are only stored: they say nothing permanent about the address."""
+        bounce = parsed.bounce
+        assert bounce is not None
+
+        original = None
+        if bounce.original_message_id:
+            original = await self.emails.get_by_external_message_id(bounce.original_message_id)
+        if original is None:
+            original = await self._resolve_replied_to_email(parsed)
+        if original is None and bounce.recipient:
+            original = await self.emails.find_correspondence(bounce.recipient, parsed.to_email)
+        if original is None:
+            logger.info(
+                "inbound_bounce_unattributed",
+                to_email=parsed.to_email, recipient=bounce.recipient, status=bounce.status_code,
+            )
+            return None
+
+        organization_id = original.organization_id
+        lead = await self.leads.get_by_id(original.lead_id, organization_id)
+        if lead is None:
+            return None
+
+        conversation = None
+        if original.conversation_id:
+            conversation = await self.conversations.get_by_id(original.conversation_id, organization_id)
+        if conversation is None:
+            conversation = await self.conversations.get_open_for_lead(lead.id, organization_id)
+        if conversation is None:
+            conversation = await self.conversations.create(
+                organization_id=organization_id, lead_id=lead.id, subject=original.subject, is_active=True,
+            )
+
+        explanation = {
+            BounceTypeEnum.HARD.value: "the address doesn't exist or is disabled. The lead was suppressed "
+            "and removed from its campaigns.",
+            BounceTypeEnum.SOFT.value: "a temporary problem (mailbox full, server busy or delayed). "
+            "The address was not suppressed.",
+            BounceTypeEnum.BLOCK.value: "the receiving server refused the message for policy or reputation "
+            "reasons. This points at the sending mailbox or domain, not the address.",
+        }[bounce.bounce_type]
+        code = f" ({bounce.status_code})" if bounce.status_code else ""
+        message = await self.messages.create(
+            organization_id=organization_id, conversation_id=conversation.id, lead_id=lead.id,
+            in_reply_to_email_id=original.id,
+            from_email=parsed.from_email, from_name=parsed.from_name, subject=parsed.subject,
+            body_text=parsed.body_text, body_html=parsed.body_html,
+            external_message_id=parsed.external_message_id,
+            kind=MessageKindEnum.BOUNCE.value, folder=folder, mailbox_id=mailbox_id,
+            received_at=datetime.now(timezone.utc),
+            is_read=True,
+            bounce_type=bounce.bounce_type, bounce_status_code=bounce.status_code,
+            bounce_recipient=bounce.recipient or original.to_email,
+            ai_suggested_action=f"{bounce.bounce_type.capitalize()} bounce{code}: {explanation}",
+        )
+        await self.conversations.touch(conversation)
+        await self._update_thread_state(
+            conversation, kind=MessageKindEnum.BOUNCE, mailbox_id=mailbox_id, replied_to_email=original
+        )
+        await self.activities.record(
+            organization_id=organization_id, lead_id=lead.id, actor_id=None,
+            activity_type=ActivityTypeEnum.EMAIL_BOUNCED,
+            summary=f"{bounce.bounce_type.capitalize()} bounce{code} for {bounce.recipient or original.to_email}",
+            entity_type="message", entity_id=message.id, idempotency_key=f"bounce:{message.id}",
+        )
+        await self.audit_log.record(
+            organization_id=organization_id, actor_id=None, actor_email=None,
+            action=AuditActionEnum.CREATE, resource_type="message", resource_id=message.id,
+            changes={
+                "event": "bounce_ingested", "bounce_type": bounce.bounce_type,
+                "status_code": bounce.status_code, "email_id": str(original.id),
+            },
+        )
+        await self.db.commit()
+
+        if bounce.bounce_type == BounceTypeEnum.HARD.value:
+            from app.services.email.email_tracking_service import EmailTrackingService
+
+            await EmailTrackingService(self.db).record_inbound_bounce(
+                original,
+                provider_event_id=f"dsn:{parsed.external_message_id or message.id}",
+                occurred_at=message.received_at or datetime.now(timezone.utc),
+                status_code=bounce.status_code, recipient=bounce.recipient,
+                reason=bounce.diagnostic or bounce.status_code,
+            )
+        return message
+
+    async def _update_thread_state(
+        self, conversation: Conversation, *, kind: MessageKindEnum, mailbox_id: uuid.UUID | None,
+        replied_to_email,
+    ) -> None:
+        """Unified Inbox bookkeeping for a newly stored inbound message.
+
+        A reply (or a message from someone we can't place) means the thread
+        is waiting for us: `needs_reply` turns on and a done/snoozed thread
+        reopens. Auto-replies, bounces and unsubscribe requests need no
+        answer, so they leave both alone."""
+        if conversation.mailbox_id is None and mailbox_id is not None:
+            conversation.mailbox_id = mailbox_id
+        if conversation.campaign_id is None and replied_to_email is not None and replied_to_email.campaign_lead_id:
+            from sqlalchemy import select
+
+            from app.models.campaigns.models import CampaignLead
+
+            conversation.campaign_id = await self.db.scalar(
+                select(CampaignLead.campaign_id).where(CampaignLead.id == replied_to_email.campaign_lead_id)
+            )
+        if kind in (MessageKindEnum.REPLY, MessageKindEnum.UNSUBSCRIBE, MessageKindEnum.UNMATCHED):
+            conversation.last_inbound_at = datetime.now(timezone.utc)
+        if kind in (MessageKindEnum.REPLY, MessageKindEnum.UNMATCHED):
+            conversation.needs_reply = True
+            if conversation.status != "open":
+                conversation.status = "open"
+                conversation.snoozed_until = None
+        await self.db.flush()
+
+    async def _apply_rule_classification(
+        self, organization_id: uuid.UUID, lead: Lead, message: Message,
+        classification: ReplyClassificationEnum, *, suggested_action: str,
+    ) -> None:
+        """A classification decided by a deterministic rule, not the LLM —
+        same side effects as an AI result, recorded as such in the audit."""
+        await self.messages.update(
+            message,
+            {
+                "reply_classification": classification.value,
+                "ai_suggested_action": suggested_action,
+                "ai_classified_at": datetime.now(timezone.utc),
+            },
+        )
+        try:
+            actor = await resolve_org_owner(self.db, organization_id)
+        except NotFoundError:
+            actor = None
+        if actor is not None:
+            await self._apply_classification_side_effects(lead, classification, actor)
+        await self.audit_log.record(
+            organization_id=organization_id, actor_id=None, actor_email=None,
+            action=AuditActionEnum.UPDATE, resource_type="message", resource_id=message.id,
+            changes={"event": "reply_classified_rule", "classification": classification.value},
+        )
+        await self.db.commit()
 
     async def _resolve_replied_to_email(self, parsed: ParsedInboundEmail):
         """The Email this reply answers, resolved from RFC 5322 threading
@@ -232,10 +465,9 @@ class InboundEmailService:
     async def _apply_auto_response_classification(
         self, organization_id: uuid.UUID, message: Message, auto_response_type: str
     ) -> None:
-        classification = (
-            ReplyClassificationEnum.NOT_INTERESTED if auto_response_type == "bounce"
-            else ReplyClassificationEnum.OUT_OF_OFFICE
-        )
+        # Bounces never reach here (they take `_ingest_bounce`), so every
+        # automated response is an out-of-office for classification purposes.
+        classification = ReplyClassificationEnum.OUT_OF_OFFICE
         await self.messages.update(
             message,
             {
@@ -252,7 +484,7 @@ class InboundEmailService:
         await self.db.commit()
 
     async def _resolve_organization_and_lead(
-        self, parsed: ParsedInboundEmail, replied_to_email=None
+        self, parsed: ParsedInboundEmail, replied_to_email=None, *, allow_stub: bool = True
     ) -> tuple[uuid.UUID, Lead, bool] | None:
         # Strongest signal first: the reply quotes the Message-ID of an email
         # we sent, so both the tenant and the lead follow directly from that
@@ -283,6 +515,9 @@ class InboundEmailService:
         lead = await self.leads.get_by_email(organization.id, parsed.from_email)
         if lead is not None:
             return organization.id, lead, True
+
+        if not allow_stub:
+            return None
 
         # Organization resolved but no matching lead — auto-create a
         # minimal stub Lead so the reply isn't dropped (Message.lead_id is
@@ -367,13 +602,13 @@ class InboundEmailService:
         message = await self.messages.get_by_id(message_id, organization_id)
         if message is None:
             return
-        await self.messages.update(
-            message,
-            {
-                "reply_classification": classification.value, "ai_suggested_action": suggested_action,
-                "ai_confidence": confidence, "ai_classified_at": datetime.now(timezone.utc),
-            },
-        )
+        changes = {
+            "reply_classification": classification.value, "ai_suggested_action": suggested_action,
+            "ai_confidence": confidence, "ai_classified_at": datetime.now(timezone.utc),
+        }
+        if classification == ReplyClassificationEnum.UNSUBSCRIBE_REQUEST and message.kind == MessageKindEnum.REPLY.value:
+            changes["kind"] = MessageKindEnum.UNSUBSCRIBE.value
+        await self.messages.update(message, changes)
 
         lead = await self.leads.get_by_id(message.lead_id, organization_id)
         if lead is not None:
@@ -402,7 +637,31 @@ class InboundEmailService:
         )
         await self.db.commit()
 
+        await self._alert_interested_reply(organization_id, lead, message, classification)
         await self._maybe_start_reply_automation(organization_id, message.id, classification)
+
+    async def _alert_interested_reply(
+        self, organization_id: uuid.UUID, lead: Lead | None, message: Message,
+        classification: ReplyClassificationEnum,
+    ) -> None:
+        """M5: an interested reply is the one alert that should reach the
+        owner instantly, in the app and by email, whatever the automation
+        does next."""
+        if lead is None or classification not in (
+            ReplyClassificationEnum.INTERESTED, ReplyClassificationEnum.MEETING_REQUESTED
+        ):
+            return
+        from app.services.monitoring.alerts import AlertService
+
+        wants = "asked for a meeting" if classification == ReplyClassificationEnum.MEETING_REQUESTED else "is interested"
+        snippet = " ".join((message.body_text or "").split())[:200]
+        await AlertService(self.db).raise_alert(
+            organization_id, notification_type=NotificationTypeEnum.INTERESTED_REPLY,
+            title=f"{lead.full_name} {wants}",
+            body=f"{lead.full_name}{f' ({lead.company_name})' if lead.company_name else ''} replied: \"{snippet}\"",
+            action_path=f"/inbox?conversation={message.conversation_id}",
+            entity_type="message", entity_id=message.id, recipient_id=lead.owner_id,
+        )
 
     async def _maybe_start_reply_automation(
         self, organization_id: uuid.UUID, message_id: uuid.UUID, classification: ReplyClassificationEnum
@@ -429,9 +688,33 @@ class InboundEmailService:
         if message is None:
             raise NotFoundError("Message not found.")
         previous = message.reply_classification
-        await self.messages.update(message, {"reply_classification": classification.value})
-
+        changes: dict = {"reply_classification": classification.value}
         lead = await self.leads.get_by_id(message.lead_id, organization_id)
+
+        # A person correcting the label also corrects the kind. Turning an
+        # auto-reply into a real reply ("that wasn't an out-of-office, they
+        # answered") must then do what a reply does: mark the email replied
+        # and move the lead, so the sequence stops.
+        promoted_to_reply = False
+        if message.kind != MessageKindEnum.BOUNCE.value:
+            if classification == ReplyClassificationEnum.UNSUBSCRIBE_REQUEST:
+                changes["kind"] = MessageKindEnum.UNSUBSCRIBE.value
+            elif classification == ReplyClassificationEnum.OUT_OF_OFFICE:
+                changes["kind"] = MessageKindEnum.AUTO_REPLY.value
+            elif message.kind in (MessageKindEnum.AUTO_REPLY.value, MessageKindEnum.UNSUBSCRIBE.value):
+                promoted_to_reply = message.kind == MessageKindEnum.AUTO_REPLY.value
+                changes["kind"] = MessageKindEnum.REPLY.value
+        await self.messages.update(message, changes)
+
+        if promoted_to_reply and lead is not None:
+            if message.in_reply_to_email_id:
+                replied_to = await self.emails.get_by_id(message.in_reply_to_email_id, organization_id)
+                if replied_to is not None:
+                    await self._record_replied_event(replied_to, message)
+            new_status = next_lead_status(lead.status, LeadStatusEnum.REPLIED)
+            if new_status != lead.status:
+                await self.lead_service.update(lead, payload=LeadUpdateRequest(status=new_status), actor=actor)
+
         if lead is not None:
             await self._apply_classification_side_effects(lead, classification, actor)
 

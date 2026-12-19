@@ -53,6 +53,10 @@ export interface CreateSenderMailboxRequest {
   reply_to?: string;
   is_default?: boolean;
   daily_send_limit?: number;
+  ramp_up_enabled?: boolean;
+  /** The mailbox was warmed up before it came here, so the launch checklist
+   * skips its 14-day age check. */
+  warmup_confirmed?: boolean;
   /** Inbound (IMAP). Turning `inbound_enabled` on is what makes prospect
    * replies reach SalesPilot — the backend polls this mailbox in the
    * background. `imap_username`/`imap_password` are optional: the SMTP
@@ -84,6 +88,21 @@ export interface SenderMailboxResponse {
   is_default: boolean;
   is_active: boolean;
   daily_send_limit: number | null;
+  /** New mailboxes climb a weekly cap (ramp-up) before their full daily limit. */
+  ramp_up_enabled?: boolean;
+  /** Today's ramp-up cap; null once ramp-up is finished or switched off. */
+  ramp_up_daily_cap?: number | null;
+  /** What the mailbox may send today: its limit, lowered by ramp-up. */
+  effective_daily_limit?: number | null;
+  warmup_confirmed?: boolean;
+  /** Health (M5): recalculated hourly from the last 7 days. "paused" stops
+   * campaign sends until a person resumes it; "warning" halves the cap. */
+  health_status?: MailboxHealthStatus;
+  health_score?: number | null;
+  health_reason?: string | null;
+  health_checked_at?: string | null;
+  health_paused_at?: string | null;
+  health_metrics?: MailboxHealthMetrics | null;
   /** Inbound status. No secret is ever returned — only whether polling is on,
    * where it points, and how the last poll went. */
   inbound_enabled: boolean;
@@ -119,4 +138,52 @@ export interface MailboxDailyActivityResponse {
   last_activity_at: string | null;
   daily_limit: number;
   remaining: number;
+  ramp_up_daily_cap?: number | null;
+  health_status?: MailboxHealthStatus;
+  health_score?: number | null;
+  health_reason?: string | null;
+  health_checked_at?: string | null;
+  spam_replies_today?: number;
+  inbound_enabled?: boolean;
+  inbound_last_success_at?: string | null;
+  inbound_last_error?: string | null;
+}
+
+// ─── Mailbox health + sending domains (M5) ────────────────────────────────────────
+
+export type MailboxHealthStatus = "healthy" | "warning" | "paused";
+
+export interface MailboxHealthMetrics {
+  window_days: number;
+  sent: number;
+  hard_bounces: number;
+  replies: number;
+  spam_replies: number;
+  smtp_errors: number;
+  sent_24h: number;
+  hard_bounces_24h: number;
+  smtp_auth_failing: boolean;
+  imap_failing: boolean;
+}
+
+export type DnsCheckStatus = "pass" | "warn" | "fail" | "unknown";
+
+export interface SendingDomainCheck {
+  status: DnsCheckStatus;
+  detail: string;
+  value: string | string[] | null;
+}
+
+export interface SendingDomainResponse {
+  id: string;
+  domain: string;
+  status: DnsCheckStatus;
+  dkim_selectors: string[] | null;
+  /** spf / dkim / dmarc / mx, plus "error" when the last lookup itself failed. */
+  checks: Record<string, SendingDomainCheck>;
+  last_checked_at: string | null;
+}
+
+export interface UpdateSendingDomainRequest {
+  dkim_selectors: string[] | null;
 }

@@ -3,6 +3,7 @@
 from app.models.campaigns.models import Campaign, CampaignLead, CampaignStepRun, Sequence, SequenceStep
 from app.models.enums import CampaignLeadStatusEnum, CampaignStepRunStatusEnum
 from app.schemas.campaigns import (
+    AudienceRulesResponse,
     CampaignFunnelCounts,
     CampaignLeadLeadSummary,
     CampaignLeadResponse,
@@ -15,7 +16,7 @@ from app.schemas.campaigns import (
     SequenceStepResponse,
     SequenceStepTemplateSummary,
 )
-from app.services.campaigns.campaign_settings import get_requires_approval
+from app.services.campaigns.campaign_settings import get_audience_rules_dict, get_requires_approval
 from app.services.campaigns.sequence_service import split_condition
 
 _FUNNEL_KEYS = (
@@ -63,6 +64,7 @@ def serialize_campaign(
         send_start_hour=campaign.send_start_hour,
         send_end_hour=campaign.send_end_hour,
         requires_approval=get_requires_approval(campaign),
+        audience_rules=_audience_rules(campaign),
         respect_send_window=campaign.respect_send_window,
         autonomous_replies=campaign.autonomous_replies,
         scheduled_start_at=campaign.scheduled_start_at,
@@ -151,6 +153,8 @@ def serialize_campaign_lead(campaign_lead: CampaignLead) -> CampaignLeadResponse
         enrolled_at=campaign_lead.enrolled_at,
         completed_at=campaign_lead.completed_at,
         opted_out_at=campaign_lead.opted_out_at,
+        last_error=campaign_lead.last_error,
+        assigned_mailbox_id=str(campaign_lead.assigned_mailbox_id) if campaign_lead.assigned_mailbox_id else None,
     )
 
 
@@ -193,3 +197,10 @@ def step_run_counts(counts: dict[str, int]) -> CampaignStepRunCounts:
     return CampaignStepRunCounts(
         **{status.value: counts.get(status.value, 0) for status in CampaignStepRunStatusEnum}
     )
+
+
+def _audience_rules(campaign: Campaign) -> AudienceRulesResponse | None:
+    from app.services.campaigns.audience_rules import AudienceRules
+
+    stored = get_audience_rules_dict(campaign)
+    return AudienceRulesResponse(**AudienceRules.from_dict(stored).to_dict()) if stored is not None else None

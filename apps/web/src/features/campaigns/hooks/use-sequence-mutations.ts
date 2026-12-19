@@ -12,6 +12,7 @@ import type {
   UpdateSequenceRequest,
   UpdateSequenceStepRequest,
 } from "../types";
+import { CAMPAIGN_QUERY_KEY } from "./use-campaign";
 import { CAMPAIGN_SEQUENCES_QUERY_KEY } from "./use-campaign-sequence";
 
 export interface UseCreateSequenceReturn {
@@ -26,6 +27,8 @@ export function useCreateSequence(): UseCreateSequenceReturn {
       campaignService.createCampaignSequence(campaignId, payload),
     onSuccess: (_sequence, variables) => {
       void queryClient.invalidateQueries({ queryKey: CAMPAIGN_SEQUENCES_QUERY_KEY(variables.campaignId) });
+      // Steps decide the launch checklist's opt-out item.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(variables.campaignId), "launch-checklist"] });
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
   });
@@ -48,6 +51,8 @@ export function useUpdateSequence(): UseUpdateSequenceReturn {
       campaignService.updateSequence(sequenceId, payload),
     onSuccess: (_sequence, variables) => {
       void queryClient.invalidateQueries({ queryKey: CAMPAIGN_SEQUENCES_QUERY_KEY(variables.campaignId) });
+      // Steps decide the launch checklist's opt-out item.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(variables.campaignId), "launch-checklist"] });
       toast.success("Sequence updated.");
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
@@ -71,6 +76,8 @@ export function useCreateSequenceStep(): UseCreateSequenceStepReturn {
       campaignService.createSequenceStep(sequenceId, payload),
     onSuccess: (_step, variables) => {
       void queryClient.invalidateQueries({ queryKey: CAMPAIGN_SEQUENCES_QUERY_KEY(variables.campaignId) });
+      // Steps decide the launch checklist's opt-out item.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(variables.campaignId), "launch-checklist"] });
       toast.success("Step added.");
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
@@ -94,6 +101,8 @@ export function useUpdateSequenceStep(): UseUpdateSequenceStepReturn {
       campaignService.updateSequenceStep(stepId, payload),
     onSuccess: (_step, variables) => {
       void queryClient.invalidateQueries({ queryKey: CAMPAIGN_SEQUENCES_QUERY_KEY(variables.campaignId) });
+      // Steps decide the launch checklist's opt-out item.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(variables.campaignId), "launch-checklist"] });
       toast.success("Step updated.");
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
@@ -112,6 +121,8 @@ export function useDeleteSequenceStep(): UseDeleteSequenceStepReturn {
     mutationFn: ({ stepId }: { campaignId: string; stepId: string }) => campaignService.deleteSequenceStep(stepId),
     onSuccess: (_void, variables) => {
       void queryClient.invalidateQueries({ queryKey: CAMPAIGN_SEQUENCES_QUERY_KEY(variables.campaignId) });
+      // Steps decide the launch checklist's opt-out item.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(variables.campaignId), "launch-checklist"] });
       toast.success("Step deleted.");
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
@@ -131,6 +142,8 @@ export function useMoveSequenceStep(): UseMoveSequenceStepReturn {
       campaignService.moveSequenceStep(stepId, direction),
     onSuccess: (_steps, variables) => {
       void queryClient.invalidateQueries({ queryKey: CAMPAIGN_SEQUENCES_QUERY_KEY(variables.campaignId) });
+      // Steps decide the launch checklist's opt-out item.
+      void queryClient.invalidateQueries({ queryKey: [...CAMPAIGN_QUERY_KEY(variables.campaignId), "launch-checklist"] });
     },
     onError: (error) => toast.error(normalizeApiError(error).message),
   });
