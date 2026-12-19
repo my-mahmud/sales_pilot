@@ -187,4 +187,15 @@ export {
   Undo2,
   Split,
   FilterX,
+  // Dashboard redesign: KPI cards, AI agent card, activity feed
+  MailOpen,
+  Reply,
+  Smile,
+  CircleDollarSign,
+  LayoutTemplate,
+  ScanSearch,
+  WandSparkles,
+  MessageCircleReply,
+  MousePointer2,
+  BadgeCheck,
 } from "lucide-react";

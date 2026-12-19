@@ -2,12 +2,10 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { forwardRef, type HTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
-// Light mode: borderless card floating on the tinted canvas via the soft
-// `shadow-card` token. Dark mode: separation comes from the border instead
-// (shadows are near-invisible there by design) — same approach as the
-// sidebar and popovers.
+// White panel with a hairline border and a barely-there shadow, in both
+// themes; the border is what separates a card from the near-white canvas.
 const cardVariants = cva(
-  "rounded-lg border border-transparent bg-card text-card-foreground shadow-card dark:border-border",
+  "rounded-lg border border-border bg-card text-card-foreground shadow-card",
   {
     variants: {
       padding: {

@@ -6,7 +6,6 @@ import { PermissionGuard } from "@/components/guards";
 import { PageLayout } from "@/components/layout/page-layout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { PageHeader } from "@/components/ui/page-header";
 import { MailWarning } from "@/icons";
 import { useCurrentUser } from "@/features/auth/hooks/use-current-user";
 import { authService } from "@/features/auth/services/auth.service";
@@ -22,11 +21,6 @@ function DashboardPageContent(): React.ReactElement {
 
   return (
     <PageLayout>
-      <PageHeader
-        title={user ? `Welcome back, ${user.first_name}` : "Dashboard"}
-        description="Here's what's happening in your workspace."
-      />
-
       {user && !user.email_verified && (
         <Alert variant="warning" icon={MailWarning} className="mb-6">
           <AlertDescription className="flex items-center justify-between gap-4">

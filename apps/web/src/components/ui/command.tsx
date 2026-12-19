@@ -45,7 +45,8 @@ export const CommandInput = forwardRef<
     <CommandPrimitive.Input
       ref={ref}
       className={cn(
-        "flex h-11 w-full rounded-md bg-transparent py-3 text-body-md outline-none",
+        // The divider under the row already marks the search field, so it takes no focus ring.
+        "flex h-11 w-full bg-transparent py-3 text-body-md outline-none focus-visible:ring-0 focus-visible:ring-offset-0",
         "placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}

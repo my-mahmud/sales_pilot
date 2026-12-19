@@ -14,193 +14,184 @@
    wrapper, no commas) so Tailwind can inject an alpha channel for opacity
    utilities: `bg-primary/10` → `hsl(var(--primary) / 0.1)`.
 
-   Dark mode is a deliberately distinct palette, not an inversion of light
-   mode — surfaces, borders, and "soft" semantic backgrounds are tuned
-   separately for each theme so contrast and depth both read correctly.
+   Look: a deep navy sidebar, a near-white canvas with white bordered cards,
+   and an indigo-violet brand color. Status colors (green, amber, blue, red)
+   carry meaning only. Dark mode is its own navy palette, not an inversion.
    ========================================================================== */
 
 @layer base {
   :root {
     /* ─── Core surfaces ─────────────────────────────────────────────────── */
-    /* Soft green-tinted canvas so white cards visually float on it without
-       needing borders — the card/canvas contrast IS the separation. */
-    --background: 150 25% 97%; /* #F5F9F7 */
-    --foreground: 222 47% 11%; /* #0F172A */
+    --background: 228 40% 99%; /* #FBFCFE */
+    --foreground: 230 35% 12%; /* #141A2E */
 
-    --card: 0 0% 100%; /* #FFFFFF */
-    --card-foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 230 35% 12%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
+    --popover-foreground: 230 35% 12%;
 
-    --sidebar-background: 0 0% 100%;
-    --sidebar-foreground: 222 47% 11%;
-    --sidebar-primary: 142 76% 36%;
+    /* Navy sidebar in both themes. */
+    --sidebar-background: 232 56% 11%; /* #0C1230 */
+    --sidebar-foreground: 228 40% 96%;
+    --sidebar-primary: 247 84% 60%;
     --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 60 5% 96%;
-    --sidebar-accent-foreground: 222 47% 11%;
-    --sidebar-border: 220 13% 91%;
-    --sidebar-ring: 142 76% 36%;
+    --sidebar-accent: 232 42% 18%; /* #1A2045 hover */
+    --sidebar-accent-foreground: 0 0% 100%;
+    --sidebar-border: 232 36% 20%;
+    --sidebar-ring: 247 84% 70%;
+    --sidebar-muted: 230 22% 70%;
+    --sidebar-card: 232 45% 15%; /* plan card */
 
-    /* ─── Brand ──────────────────────────────────────────────────────────── */
-    --primary: 142 76% 36%; /* #16A34A */
-    --primary-hover: 142 72% 29%; /* #15803D */
+    /* ─── Brand ─────────────────────────────────────────────────────────── */
+    --primary: 247 84% 60%; /* #5B45F0 */
+    --primary-hover: 248 72% 53%; /* #4B35DB */
     --primary-foreground: 0 0% 100%;
 
-    --secondary: 60 5% 96%; /* #F5F5F4 */
-    --secondary-foreground: 222 47% 11%;
+    --secondary: 228 33% 96%; /* #F1F3F9 */
+    --secondary-foreground: 230 35% 12%;
 
-    --accent: 141 84% 93%; /* #DCFCE7 */
-    --accent-foreground: 143 64% 24%; /* deep green text on light-green surfaces */
+    --accent: 250 100% 96%; /* #EEEBFF */
+    --accent-foreground: 248 72% 50%;
 
-    --muted: 60 5% 96%; /* #F5F5F4 */
-    --muted-foreground: 220 9% 46%;
+    --muted: 228 33% 96%;
+    --muted-foreground: 226 13% 45%; /* #646C83 */
 
-    /* ─── Structure ──────────────────────────────────────────────────────── */
-    --border: 220 13% 91%; /* #E5E7EB */
-    --input: 220 13% 91%;
-    --ring: 142 76% 36%;
-    --overlay: 222 47% 11%;
-    --skeleton: 220 14% 93%;
+    /* ─── Structure ─────────────────────────────────────────────────────── */
+    --border: 228 24% 91%; /* #E4E7F0 */
+    --input: 228 24% 88%;
+    --ring: 247 84% 60%;
+    --overlay: 232 56% 8%;
+    --skeleton: 228 28% 93%;
 
-    /* ─── Semantic status ────────────────────────────────────────────────── */
-    --success: 142 76% 36%; /* #16A34A */
+    /* ─── Semantic status ───────────────────────────────────────────────── */
+    --success: 142 72% 36%; /* #1A9E4B */
     --success-foreground: 0 0% 100%;
-    --success-soft: 141 84% 93%;
+    --success-soft: 141 70% 94%;
 
-    --warning: 38 92% 50%; /* #F59E0B */
-    --warning-foreground: 21 90% 14%;
-    --warning-soft: 48 96% 92%;
+    --warning: 36 92% 46%; /* #E08E0B */
+    --warning-foreground: 26 90% 12%;
+    --warning-soft: 45 100% 93%;
 
-    --danger: 0 72% 51%; /* #DC2626 */
+    --danger: 0 74% 52%; /* #DE2E2E */
     --danger-foreground: 0 0% 100%;
-    --danger-soft: 0 86% 95%;
+    --danger-soft: 0 86% 96%;
 
-    --info: 199 89% 48%; /* #0EA5E9 */
+    --info: 217 91% 56%; /* #2F7CF6 */
     --info-foreground: 0 0% 100%;
-    --info-soft: 199 89% 94%;
+    --info-soft: 214 100% 95%;
 
-    /* ─── Charts ─────────────────────────────────────────────────────────── */
-    --chart-1: 142 76% 36%;
-    --chart-2: 199 89% 48%;
-    --chart-3: 38 92% 50%;
-    --chart-4: 262 83% 66%;
-    --chart-5: 350 89% 60%;
+    /* ─── Charts ────────────────────────────────────────────────────────── */
+    --chart-1: 247 84% 60%; /* indigo */
+    --chart-2: 217 91% 56%; /* blue */
+    --chart-3: 145 63% 45%; /* green */
+    --chart-4: 41 96% 54%; /* amber */
+    --chart-5: 0 80% 60%; /* red */
 
-    /* ─── Radius ─────────────────────────────────────────────────────────── */
-    /* Deliberately flat 2px scale — the brand look is near-sharp corners on
-       every surface (cards, buttons, inputs, drawers). The tiered names are
-       kept so component code never changes, but they all resolve to 2px.
-       `--radius-full` stays untouched: avatars, progress rings, switches,
-       status dots, and pills must remain circular to function. */
-    --radius-xs: 2px;
-    --radius-sm: 2px;
-    --radius-md: 2px;
-    --radius-lg: 2px;
-    --radius-xl: 2px;
-    --radius-2xl: 2px;
+    /* ─── Radius ────────────────────────────────────────────────────────── */
+    /* Tiered by layer: controls 8px, cards 12px, dialogs 14-16px. */
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-xl: 14px;
+    --radius-2xl: 16px;
     --radius-full: 9999px;
 
-    /* ─── Shadows ────────────────────────────────────────────────────────── */
-    /* Soft-UI elevation: wide, diffuse, very low-opacity and green-cool
-       tinted. Cards are borderless in light mode, so `--shadow-card` plus
-       the tinted canvas is what separates surfaces — never a hard edge. */
-    --shadow-sm: 0 1px 3px 0 hsl(160 30% 20% / 0.05);
-    --shadow-md: 0 4px 16px -4px hsl(160 30% 20% / 0.08), 0 1px 3px -1px hsl(160 30% 20% / 0.05);
-    --shadow-lg: 0 16px 32px -8px hsl(160 30% 20% / 0.1), 0 4px 10px -4px hsl(160 30% 20% / 0.05);
-    --shadow-card: 0 6px 24px -6px hsl(160 30% 20% / 0.07), 0 1px 3px -1px hsl(160 30% 20% / 0.04);
-    --shadow-dropdown: 0 10px 24px -6px hsl(160 30% 20% / 0.12), 0 2px 6px -2px hsl(160 30% 20% / 0.06);
-    --shadow-floating: 0 20px 40px -10px hsl(160 30% 20% / 0.14), 0 4px 10px -4px hsl(160 30% 20% / 0.06);
-    --shadow-modal: 0 28px 56px -14px hsl(160 30% 20% / 0.18), 0 8px 20px -8px hsl(160 30% 20% / 0.08);
-    --shadow-popover: 0 10px 24px -6px hsl(160 30% 20% / 0.12), 0 2px 6px -2px hsl(160 30% 20% / 0.06);
-    --shadow-sidebar: 4px 0 24px -8px hsl(160 30% 20% / 0.06);
+    /* ─── Shadows ───────────────────────────────────────────────────────── */
+    /* Cards carry a 1px border, so their shadow is barely there. Floating
+       surfaces (menus, dialogs) get real depth. Navy-tinted, never grey. */
+    --shadow-sm: 0 1px 2px 0 hsl(232 50% 20% / 0.05);
+    --shadow-md: 0 4px 12px -2px hsl(232 50% 20% / 0.08), 0 1px 3px -1px hsl(232 50% 20% / 0.06);
+    --shadow-lg: 0 14px 28px -8px hsl(232 50% 20% / 0.12), 0 4px 10px -4px hsl(232 50% 20% / 0.06);
+    --shadow-card: 0 1px 2px 0 hsl(232 50% 20% / 0.04), 0 1px 3px 0 hsl(232 50% 20% / 0.03);
+    --shadow-dropdown: 0 10px 24px -6px hsl(232 50% 20% / 0.14), 0 2px 6px -2px hsl(232 50% 20% / 0.08);
+    --shadow-floating: 0 20px 40px -10px hsl(232 50% 20% / 0.18), 0 4px 10px -4px hsl(232 50% 20% / 0.08);
+    --shadow-modal: 0 28px 56px -14px hsl(232 50% 20% / 0.24), 0 8px 20px -8px hsl(232 50% 20% / 0.1);
+    --shadow-popover: 0 10px 24px -6px hsl(232 50% 20% / 0.14), 0 2px 6px -2px hsl(232 50% 20% / 0.08);
+    --shadow-sidebar: none;
 
-    /* ─── Motion ─────────────────────────────────────────────────────────── */
-    --duration-fast: 120ms;
-    --duration-normal: 200ms;
-    --duration-slow: 320ms;
+    /* ─── Motion ────────────────────────────────────────────────────────── */
+    --duration-fast: 160ms;
+    --duration-normal: 240ms;
+    --duration-slow: 420ms;
     --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
-    --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+    --ease-emphasized: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
     --ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
   }
 
   .dark {
-    --background: 222 47% 11%; /* #0F172A */
-    --foreground: 210 40% 98%;
+    --background: 232 50% 7%; /* #090D1F */
+    --foreground: 228 40% 96%;
 
-    --card: 221 39% 11%; /* #111827 */
-    --card-foreground: 210 40% 98%;
+    --card: 232 44% 11%; /* #10162F */
+    --card-foreground: 228 40% 96%;
 
-    --popover: 221 39% 13%;
-    --popover-foreground: 210 40% 98%;
+    --popover: 232 44% 13%;
+    --popover-foreground: 228 40% 96%;
 
-    --sidebar-background: 222 47% 9%;
-    --sidebar-foreground: 210 40% 98%;
-    --sidebar-primary: 158 64% 52%;
-    --sidebar-primary-foreground: 222 47% 11%;
-    --sidebar-accent: 215 28% 17%;
-    --sidebar-accent-foreground: 210 40% 98%;
-    --sidebar-border: 215 19% 27%;
-    --sidebar-ring: 158 64% 52%;
+    --sidebar-background: 232 56% 9%;
+    --sidebar-foreground: 228 40% 96%;
+    --sidebar-primary: 248 92% 70%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 232 40% 16%;
+    --sidebar-accent-foreground: 0 0% 100%;
+    --sidebar-border: 232 34% 18%;
+    --sidebar-ring: 248 92% 72%;
+    --sidebar-muted: 230 20% 66%;
+    --sidebar-card: 232 42% 14%;
 
-    /* Brighter emerald/mint than the light-mode brand green, with dark
-       (near-navy) text for the high-contrast filled-button look. */
-    --primary: 158 64% 52%; /* #34D399 */
-    --primary-hover: 158 70% 42%;
-    --primary-foreground: 222 47% 11%;
+    --primary: 248 92% 68%; /* #7C6BFF */
+    --primary-hover: 248 92% 62%;
+    --primary-foreground: 0 0% 100%;
 
-    --secondary: 215 28% 17%; /* #1F2937 */
-    --secondary-foreground: 210 40% 98%;
+    --secondary: 232 34% 17%;
+    --secondary-foreground: 228 40% 96%;
 
-    --accent: 158 50% 22%;
-    --accent-foreground: 158 65% 70%;
+    --accent: 248 45% 22%;
+    --accent-foreground: 248 100% 84%;
 
-    --muted: 215 28% 17%; /* #1F2937 */
-    --muted-foreground: 217 11% 65%;
+    --muted: 232 34% 17%;
+    --muted-foreground: 228 16% 66%;
 
-    --border: 215 19% 27%; /* #374151 */
-    --input: 215 19% 27%;
-    --ring: 158 64% 52%;
-    --overlay: 222 47% 4%;
-    --skeleton: 215 25% 20%;
+    --border: 232 30% 20%;
+    --input: 232 30% 24%;
+    --ring: 248 92% 68%;
+    --overlay: 232 56% 3%;
+    --skeleton: 232 30% 18%;
 
-    --success: 158 64% 52%; /* #34D399 */
-    --success-foreground: 222 47% 11%;
-    --success-soft: 158 45% 18%;
+    --success: 145 63% 50%;
+    --success-foreground: 232 50% 7%;
+    --success-soft: 145 45% 15%;
 
-    --warning: 43 96% 56%; /* #FBBF24 */
+    --warning: 41 96% 58%;
     --warning-foreground: 26 90% 12%;
-    --warning-soft: 42 60% 18%;
+    --warning-soft: 40 55% 16%;
 
-    --danger: 0 84% 60%; /* #EF4444 */
+    --danger: 0 84% 64%;
     --danger-foreground: 0 0% 100%;
-    --danger-soft: 0 55% 20%;
+    --danger-soft: 0 50% 18%;
 
-    --info: 199 92% 62%; /* #38BDF8 */
-    --info-foreground: 222 47% 11%;
-    --info-soft: 199 55% 18%;
+    --info: 213 94% 66%;
+    --info-foreground: 232 50% 7%;
+    --info-soft: 214 50% 18%;
 
-    --chart-1: 158 64% 52%;
-    --chart-2: 199 92% 62%;
-    --chart-3: 43 96% 56%;
-    --chart-4: 263 85% 74%;
-    --chart-5: 350 89% 68%;
+    --chart-1: 248 92% 70%;
+    --chart-2: 213 94% 66%;
+    --chart-3: 145 63% 50%;
+    --chart-4: 41 96% 58%;
+    --chart-5: 0 84% 66%;
 
-    /* Dark surfaces read as flat, deliberate panels — shadows are barely
-       there and depth comes from borders instead (same approach as
-       Linear/Vercel dark mode), so we don't just darken the light shadows. */
-    --shadow-sm: 0 1px 2px 0 hsl(0 0% 0% / 0.2);
-    --shadow-md: 0 2px 8px -2px hsl(0 0% 0% / 0.32), 0 1px 2px -1px hsl(0 0% 0% / 0.24);
-    --shadow-lg: 0 12px 24px -8px hsl(0 0% 0% / 0.4), 0 4px 8px -4px hsl(0 0% 0% / 0.24);
-    /* Dark cards get their separation from the border token, so the card
-       shadow is intentionally near-invisible here. */
-    --shadow-card: 0 2px 8px -2px hsl(0 0% 0% / 0.24);
-    --shadow-dropdown: 0 8px 16px -4px hsl(0 0% 0% / 0.36), 0 2px 4px -2px hsl(0 0% 0% / 0.24);
-    --shadow-floating: 0 16px 32px -8px hsl(0 0% 0% / 0.44), 0 4px 8px -4px hsl(0 0% 0% / 0.24);
-    --shadow-modal: 0 24px 48px -12px hsl(0 0% 0% / 0.56), 0 8px 16px -8px hsl(0 0% 0% / 0.32);
-    --shadow-popover: 0 8px 16px -4px hsl(0 0% 0% / 0.36), 0 2px 4px -2px hsl(0 0% 0% / 0.24);
-    --shadow-sidebar: 4px 0 24px -8px hsl(0 0% 0% / 0.32);
+    --shadow-sm: 0 1px 2px 0 hsl(0 0% 0% / 0.3);
+    --shadow-md: 0 2px 8px -2px hsl(0 0% 0% / 0.4), 0 1px 2px -1px hsl(0 0% 0% / 0.3);
+    --shadow-lg: 0 12px 24px -8px hsl(0 0% 0% / 0.5), 0 4px 8px -4px hsl(0 0% 0% / 0.3);
+    --shadow-card: 0 1px 2px 0 hsl(0 0% 0% / 0.25);
+    --shadow-dropdown: 0 8px 16px -4px hsl(0 0% 0% / 0.45), 0 2px 4px -2px hsl(0 0% 0% / 0.3);
+    --shadow-floating: 0 16px 32px -8px hsl(0 0% 0% / 0.5), 0 4px 8px -4px hsl(0 0% 0% / 0.3);
+    --shadow-modal: 0 24px 48px -12px hsl(0 0% 0% / 0.6), 0 8px 16px -8px hsl(0 0% 0% / 0.35);
+    --shadow-popover: 0 8px 16px -4px hsl(0 0% 0% / 0.45), 0 2px 4px -2px hsl(0 0% 0% / 0.3);
+    --shadow-sidebar: none;
   }
 }
 
@@ -215,21 +206,19 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* ─── Large-display scaling ────────────────────────────────────────────
+  /* ─── Large-display scaling ─────────────────────────────────────────────
      Every size in the system (type scale, spacing scale, container
      max-widths) is rem-based, so scaling the root font-size scales the
-     whole UI proportionally. Without this, 1440p/4K users see a small UI
-     floating in empty space and have to browser-zoom manually. Tailwind
-     breakpoints stay px-based and are unaffected. */
+     whole UI proportionally. Tailwind breakpoints stay px-based. */
   @media (min-width: 1920px) {
     html {
-      font-size: 17px; /* ~106% */
+      font-size: 17px;
     }
   }
 
   @media (min-width: 2560px) {
     html {
-      font-size: 19px; /* ~119% */
+      font-size: 19px;
     }
   }
 
@@ -245,6 +234,13 @@
      element — never rely on the browser default outline. */
   :focus-visible {
     @apply !outline-none ring-2 ring-ring ring-offset-2 ring-offset-background;
+  }
+
+  /* Text fields get a soft halo hugging the field instead of the offset
+     ring: an offset ring floats away from the field and gets clipped by
+     scrolling containers (drawers, popovers). */
+  :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select):focus-visible {
+    @apply ring-4 ring-ring/15 ring-offset-0;
   }
 
   /* Respect the user's reduced-motion preference globally: every
@@ -273,5 +269,9 @@
 
   .scrollbar-hidden::-webkit-scrollbar {
     display: none;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
   }
 }
