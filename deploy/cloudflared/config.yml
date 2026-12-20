@@ -1,0 +1,9 @@
+# Ingress for the salesvector-home tunnel (docker-compose.home.yml).
+# The tunnel id is passed on the command line (TUNNEL_ID in .env.production).
+credentials-file: /etc/cloudflared/credentials.json
+ingress:
+  - hostname: salesvector.online
+    service: http://caddy:80
+  - hostname: www.salesvector.online
+    service: http://caddy:80
+  - service: http_status:404

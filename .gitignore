@@ -21,3 +21,6 @@ redis_data/
 aws.txt
 # TypeScript incremental build cache
 *.tsbuildinfo
+# Home deployment (docs/self-hosting-cloudflare-tunnel.md)
+/.secrets/
+/.current-tag
