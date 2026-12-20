@@ -11,6 +11,13 @@
 }
 
 :80 {
+	# One JSON line per request on stdout (docker logs), with "duration" in
+	# seconds: tells server time apart from network time when a page is slow.
+	log {
+		output stdout
+		format json
+	}
+
 	@www host www.{$DOMAIN}
 	redir @www https://{$DOMAIN}{uri} permanent
 
